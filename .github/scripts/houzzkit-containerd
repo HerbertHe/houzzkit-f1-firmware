@@ -1,0 +1,32 @@
+#!/bin/sh
+set -eu
+
+fail() {
+    printf 'houzzkit-containerd: %s\n' "$*" >&2
+    exit 1
+}
+
+default_root=/var/lib/containerd
+probe_path=$default_root
+[ -d "$probe_path" ] || probe_path=/var/lib
+
+default_fs=$(findmnt -n -o FSTYPE --target "$probe_path") ||
+    fail "cannot determine filesystem for $probe_path"
+
+if [ "$default_fs" != overlay ]; then
+    exec /usr/bin/containerd "$@"
+fi
+
+userdata_fs=$(findmnt -n -o FSTYPE --mountpoint /userdata) ||
+    fail "containerd requires /userdata to be mounted when its default storage is on OverlayFS"
+[ "$userdata_fs" = ext4 ] ||
+    fail "/userdata must be a directly mounted ext4 filesystem for containerd"
+
+persistent_root=/userdata/containerd
+[ ! -L "$persistent_root" ] || fail "$persistent_root must not be a symlink"
+mkdir -p -m 0711 "$persistent_root"
+storage_mount=$(findmnt -n -o TARGET --target "$persistent_root") ||
+    fail "cannot determine mount for $persistent_root"
+[ "$storage_mount" = /userdata ] || fail "$persistent_root is not on the /userdata mount"
+
+exec /usr/bin/containerd --root "$persistent_root" "$@"

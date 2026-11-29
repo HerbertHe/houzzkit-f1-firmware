@@ -131,6 +131,22 @@ if [[ "$flavor" == ubuntu ]]; then
   sudo unshare --mount --propagation private bash "$PWD/.github/scripts/install-ubuntu-compose.sh" "$rootfs_tree"
 fi
 
+# Pin the same firewall tools in both images after package installation.
+for tool in iptables ip6tables; do
+  target="/usr/sbin/${tool}-nft"
+  [[ -x "$rootfs_tree$target" ]] || fail "Missing nft firewall tool in $flavor rootfs: $target"
+  sudo update-alternatives --root "$rootfs_tree" --set "$tool" "$target" \
+    || fail "Could not select $target in $flavor rootfs"
+
+  for suffix in "" -save -restore; do
+    link="$tool$suffix"
+    [[ "$(readlink "$rootfs_tree/usr/sbin/$link")" == "/etc/alternatives/$link" &&
+       "$(readlink "$rootfs_tree/etc/alternatives/$link")" == "$target$suffix" &&
+       -x "$rootfs_tree$target$suffix" ]] \
+      || fail "Incorrect nft alternative for $link in $flavor rootfs"
+  done
+done
+
 case "$flavor" in
   ubuntu) distro_version=24.04 ;;
   armbian)
@@ -170,6 +186,14 @@ e2fsck -fn "$rootfs_image"
   ./build.sh all </dev/null
   [[ "$(cat kernel/include/config/kernel.release)" == "$kernel_release" ]] ||
     fail "Packaged kernel release differs from the prebuilt boot target"
+
+  # Both firmware variants use the shared Docker firewall configuration.
+  for feature in IPV6 NETFILTER NF_CONNTRACK NF_NAT NETFILTER_XTABLES \
+    NF_TABLES NF_TABLES_INET NF_TABLES_IPV4 NF_TABLES_IPV6 \
+    NFT_COMPAT NFT_CT NFT_NAT NFT_MASQ NFT_REDIR NFT_REJECT; do
+    grep -qx "CONFIG_${feature}=y" kernel/.config \
+      || fail "Missing $flavor kernel feature for Docker networking: $feature"
+  done
 
   manifest=output/update/Image/package-file
   require_file "$manifest"

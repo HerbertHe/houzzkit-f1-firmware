@@ -173,6 +173,12 @@ fi
 sudo bash "$PWD/htool/install-rootfs.sh" "$rootfs_tree" \
   "$RUNNER_TEMP/htoold-arm64" "$RUNNER_TEMP/htoold-pam-arm64"
 
+# Install the containerd storage selection before sealing either rootfs.
+sudo install -D -m 0755 "$PWD/.github/scripts/houzzkit-containerd" \
+  "$rootfs_tree/usr/local/libexec/houzzkit-containerd"
+sudo install -D -m 0644 "$PWD/htool/systemd/containerd.service.d/10-houzzkit-storage.conf" \
+  "$rootfs_tree/usr/lib/systemd/system/containerd.service.d/10-houzzkit-storage.conf"
+
 # Size from allocated blocks, with space for the ext4 journal and inode tables.
 read -r used_mib _ < <(sudo du -sm "$rootfs_tree")
 sudo mke2fs -q -t ext4 -F -m 0 -d "$rootfs_tree" \

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"os/user"
@@ -166,6 +167,11 @@ func unavailable() result {
 	return result{Code: 503, Error: "无法读取设备状态或完成操作。请稍后重试，或通过 SSH 或本机终端检查。"}
 }
 
+func setupFailure(stage, message string, err error) result {
+	log.Printf("first-boot setup: stage=%s: %v", stage, err)
+	return result{Code: 503, Error: message + "（" + stage + "）"}
+}
+
 func describeState(entry journal) result {
 	if entry.Complete {
 		return result{State: "complete", Username: entry.Username}
@@ -183,7 +189,7 @@ func (s *setup) status() result {
 	defer s.mu.Unlock()
 	entry, err := s.readState()
 	if err != nil {
-		return unavailable()
+		return setupFailure("read_setup_state", "无法读取首启状态", err)
 	}
 	return describeState(entry)
 }
@@ -199,7 +205,7 @@ func (s *setup) apply(request setupRequest) result {
 
 	entry, err := s.readState()
 	if err != nil {
-		return unavailable()
+		return setupFailure("read_setup_state", "无法读取首启状态", err)
 	}
 	if entry.Complete {
 		return result{State: "complete", Username: entry.Username, Code: 409, Error: "设备已完成设置。"}
@@ -209,7 +215,7 @@ func (s *setup) apply(request setupRequest) result {
 	}
 	comment, exists, err := s.accounts.comment(request.Username)
 	if err != nil {
-		return unavailable()
+		return setupFailure("lookup_user", "无法检查现有用户", err)
 	}
 	if exists && (entry.Marker == "" || comment != entry.Marker) {
 		return result{Code: 409, Error: "此用户名已存在。"}
@@ -217,38 +223,42 @@ func (s *setup) apply(request setupRequest) result {
 	if entry.Username == "" {
 		available, err := s.accounts.nameAvailable(request.Username)
 		if err != nil {
-			return unavailable()
+			return setupFailure("check_user_availability", "无法检查用户组或主目录", err)
 		}
 		if !available {
 			return result{Code: 409, Error: "此用户名与已有用户组或主目录冲突。"}
 		}
 		var nonce [16]byte
 		if _, err := rand.Read(nonce[:]); err != nil {
-			return unavailable()
+			return setupFailure("generate_setup_marker", "无法生成首启标记", err)
 		}
 		entry = journal{Username: request.Username, Marker: "htool-" + hex.EncodeToString(nonce[:])}
 		if err := saveJournal(s.statePath, entry); err != nil {
-			return unavailable()
+			return setupFailure("write_pending_state", "无法保存首启进度", err)
 		}
 	}
 	// A durable pending journal now owns setup. Removing the image marker prevents
 	// reopening registration if the completed account records are later lost.
 	if err := os.Remove(s.freshPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return unavailable()
+		return setupFailure("remove_fresh_marker", "无法移除首次开机标记", err)
 	}
 	if err := syncDirectory(filepath.Dir(s.freshPath)); err != nil {
-		return unavailable()
+		return setupFailure("sync_fresh_marker_directory", "无法同步首次开机标记目录", err)
 	}
-	if !exists && s.accounts.create(entry.Username, entry.Marker) != nil {
-		return unavailable()
+	if !exists {
+		if err := s.accounts.create(entry.Username, entry.Marker); err != nil {
+			return setupFailure("create_user_failed", "无法创建普通用户", err)
+		}
 	}
-	if s.accounts.password(entry.Username, request.Password) != nil ||
-		s.accounts.password("root", request.RootPassword) != nil {
-		return unavailable()
+	if err := s.accounts.password(entry.Username, request.Password); err != nil {
+		return setupFailure("set_user_password_failed", "无法设置普通用户密码", err)
+	}
+	if err := s.accounts.password("root", request.RootPassword); err != nil {
+		return setupFailure("set_root_password_failed", "无法设置管理员密码", err)
 	}
 	entry.Complete = true
-	if saveJournal(s.guardPath, entry) != nil {
-		return unavailable()
+	if err := saveJournal(s.guardPath, entry); err != nil {
+		return setupFailure("write_completion_marker_failed", "无法保存首启完成标记", err)
 	}
 	// The independent completion marker is authoritative if this second write fails.
 	_ = saveJournal(s.statePath, entry)

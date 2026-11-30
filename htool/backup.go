@@ -180,10 +180,10 @@ func backupInventory(ctx context.Context, profile string) (portable.Manifest, []
 	m := portable.Manifest{Version: portable.Version, Created: time.Now().UTC(), Kind: "backup", Profile: profile,
 		Distribution: sourcePlatform(), Architecture: runtime.GOARCH, Firmware: fw.Version, Device: backupDeviceIdentity(), Sensitive: true}
 	sources := []backupSource{
-		pathSource("zigbee", "设备映射", "/etc/htoold"),
-		pathSource("panel-config", "1Panel 配置", "/opt/1panel/conf"),
-		pathSource("panel-db", "1Panel 数据库备份", "/opt/1panel/db"),
-		pathSource("panel-compose", "1Panel 编排", "/opt/1panel/docker/compose"),
+		pathSource("zigbee", "设备映射", hardwareConfigDir()),
+		pathSource("panel-config", "1Panel 配置", hostDataPath("/opt/1panel/conf")),
+		pathSource("panel-db", "1Panel 数据库备份", hostDataPath("/opt/1panel/db")),
+		pathSource("panel-compose", "1Panel 编排", hostDataPath("/opt/1panel/docker/compose")),
 		pathSource("local-debs", "本机 APT 安装包", "/var/cache/apt/archives"),
 		pathSource("software-files", "管理员预选的离线安装包", "/var/lib/htool-export/software"),
 	}
@@ -211,7 +211,7 @@ func backupInventory(ctx context.Context, profile string) (portable.Manifest, []
 			}
 			sources = append(sources, s)
 		}
-		sources = append(sources, pathSource("srv", "/srv 中的业务文件", "/srv"), pathSource("panel-apps", "1Panel 应用数据", "/opt/1panel/apps"), pathSource("image-files", "管理员预选的 Docker 镜像归档", "/var/lib/htool-export/images"))
+		sources = append(sources, pathSource("srv", "/srv 中的业务文件", hostDataPath("/srv")), pathSource("panel-apps", "1Panel 应用数据", hostDataPath("/opt/1panel/apps")), pathSource("image-files", "管理员预选的 Docker 镜像归档", "/var/lib/htool-export/images"))
 		volumes, err := localVolumes(ctx)
 		if err != nil {
 			item := payloadSource("docker", "Docker 卷清单", nil)

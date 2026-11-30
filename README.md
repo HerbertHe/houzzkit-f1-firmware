@@ -162,7 +162,7 @@ Ubuntu 和 Armbian 均预装 Docker 和 Compose v2，1Panel 由用户自行安�
 
 当前 Ubuntu 和 Armbian 固件通过 USB 整包安装或升级。工作台会按本机发行版检查正式 Release，显示版本和 USB 下载链接。
 
-固定 GPT 配置会在全新 USB 安装时初始化独立的 eMMC `userdata`，并将首启状态、系统身份检查点、用户家目录、SSH/HTTPS 密钥及 Docker 和 containerd 数据放入该分区。该配置属于 OTA 基线，当前正式构建继续使用 USB 布局。
+固定 GPT 配置会在全新 USB 安装时初始化独立的 eMMC `userdata`，并将首启状态、系统身份检查点、用户家目录、SSH/HTTPS 密钥、Zigbee 映射及 Docker 和 containerd 数据放入该分区。`/srv` 和 `/opt/1panel` 仍使用原访问路径，底层数据保存在 `userdata`。该配置属于 OTA 基线，当前正式构建继续使用 USB 布局。
 
 工作台已支持具备 Recovery OTA 配置的设备进行空间预检、下载续传和暂存清理。清单来自固定 GitHub 仓库的正式 Release，分卷和镜像均做 SHA-256 校验。在线安装仍待接通独立 Recovery 与 U-Boot 启动控制，并实机验证正常升级与断电回滚。届时，旧固件需通过 USB 全新刷入首个支持 OTA 的版本。之后的 OTA 保留本机数据和凭据。 [固件更新与回滚方案](docs/firmware-update-rollback.md)
 

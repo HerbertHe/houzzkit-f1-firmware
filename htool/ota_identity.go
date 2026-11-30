@@ -16,8 +16,13 @@ import (
 )
 
 type otaAccountCheckpoint struct {
-	User        string              `json:"user"`
-	RootShadow  []string            `json:"root_shadow"`
+	User       string       `json:"user"`
+	RootShadow []string     `json:"root_shadow"`
+	Accounts   []otaAccount `json:"accounts"`
+}
+
+type otaAccount struct {
+	Name        string              `json:"name"`
 	Records     map[string][]string `json:"records"`
 	Memberships map[string][]string `json:"memberships,omitempty"`
 }
@@ -60,39 +65,43 @@ func captureSetupAccounts(etc, path, username string) error {
 	if !usernamePattern.MatchString(username) || reservedNames[username] {
 		return errors.New("invalid shared account name")
 	}
-	state := otaAccountCheckpoint{User: username, Records: make(map[string][]string), Memberships: make(map[string][]string)}
+	databases := make(map[string][][]string, len(otaDatabases))
 	for _, db := range otaDatabases {
 		entries, err := readAccountDatabase(etc, db)
 		if err != nil {
 			return err
 		}
-		found := accountRecord(entries, username)
-		if found == nil {
-			return fmt.Errorf("managed account is missing from %s", db.name)
+		databases[db.name] = entries
+	}
+	state := otaAccountCheckpoint{User: username, RootShadow: accountRecord(databases["shadow"], "root")}
+	for _, fields := range databases["passwd"] {
+		uid, err := strconv.Atoi(fields[2])
+		if err != nil {
+			return errors.New("invalid UID in the installed account database")
 		}
-		state.Records[db.name] = found
-		switch db.name {
-		case "passwd":
-			for _, other := range entries {
-				id, _ := strconv.Atoi(other[2])
-				if id >= 1000 && id < 60000 && other[0] != username {
-					return errors.New("additional local accounts must be handled before OTA")
-				}
+		if uid < 1000 || uid >= 60000 {
+			continue
+		}
+		name := fields[0]
+		account := otaAccount{Name: name, Records: make(map[string][]string), Memberships: make(map[string][]string)}
+		for _, db := range otaDatabases {
+			entries := databases[db.name]
+			account.Records[db.name] = accountRecord(entries, name)
+			if db.name != "group" && db.name != "gshadow" {
+				continue
 			}
-		case "shadow":
-			state.RootShadow = accountRecord(entries, "root")
-		case "group", "gshadow":
 			for _, entry := range entries {
-				if entry[0] == username {
+				if entry[0] == name {
 					continue
 				}
 				for field := 2; field <= 3; field++ {
-					if (db.name == "gshadow" || field == 3) && slices.Contains(strings.Split(entry[field], ","), username) {
-						state.Memberships[db.name] = append(state.Memberships[db.name], strconv.Itoa(field)+":"+entry[0])
+					if (db.name == "gshadow" || field == 3) && slices.Contains(strings.Split(entry[field], ","), name) {
+						account.Memberships[db.name] = append(account.Memberships[db.name], strconv.Itoa(field)+":"+entry[0])
 					}
 				}
 			}
 		}
+		state.Accounts = append(state.Accounts, account)
 	}
 	if err := state.validate(); err != nil {
 		return err
@@ -109,24 +118,42 @@ func (state otaAccountCheckpoint) validate() error {
 		len(state.RootShadow) != 9 || state.RootShadow[0] != "root" {
 		return errors.New("invalid OTA account checkpoint")
 	}
-	for _, db := range otaDatabases {
-		record := state.Records[db.name]
-		if len(record) != db.fields || record[0] != state.User {
-			return fmt.Errorf("invalid account checkpoint for %s", db.name)
+	if err := identityRecordSafe(state.RootShadow); err != nil {
+		return err
+	}
+	names, uids, gids := make(map[string]bool), make(map[int]bool), make(map[int]bool)
+	for _, account := range state.Accounts {
+		if !usernamePattern.MatchString(account.Name) || reservedNames[account.Name] || names[account.Name] {
+			return errors.New("invalid or duplicate local account")
 		}
-	}
-	passwd, group := state.Records["passwd"], state.Records["group"]
-	uid, uidErr := strconv.Atoi(passwd[2])
-	gid, gidErr := strconv.Atoi(passwd[3])
-	if uidErr != nil || gidErr != nil || uid < 1000 || uid >= 60000 || gid < 1000 || gid >= 60000 ||
-		group[2] != passwd[3] || passwd[5] != filepath.Join(userdataHome, state.User) {
-		return errors.New("checkpoint account identity or home directory is incompatible")
-	}
-	for _, record := range [][]string{state.RootShadow, passwd, group, state.Records["shadow"], state.Records["gshadow"]} {
-		for _, value := range record {
-			if strings.ContainsAny(value, ":\r\n\x00") {
-				return errors.New("invalid characters in OTA account checkpoint")
+		for _, db := range otaDatabases {
+			record := account.Records[db.name]
+			if len(record) != db.fields || record[0] != account.Name {
+				return fmt.Errorf("local account lacks a compatible record in %s", db.name)
 			}
+			if err := identityRecordSafe(record); err != nil {
+				return err
+			}
+		}
+		passwd, group := account.Records["passwd"], account.Records["group"]
+		uid, uidErr := strconv.Atoi(passwd[2])
+		gid, gidErr := strconv.Atoi(passwd[3])
+		if uidErr != nil || gidErr != nil || uid < 1000 || uid >= 60000 || gid < 1000 || gid >= 60000 ||
+			group[2] != passwd[3] || passwd[5] != filepath.Join(userdataHome, account.Name) || uids[uid] || gids[gid] {
+			return errors.New("local account has a conflicting ID, group or unmanaged home directory")
+		}
+		names[account.Name], uids[uid], gids[gid] = true, true, true
+	}
+	if !names[state.User] {
+		return errors.New("initialized user is missing from the OTA account checkpoint")
+	}
+	return nil
+}
+
+func identityRecordSafe(record []string) error {
+	for _, value := range record {
+		if strings.ContainsAny(value, ":\r\n\x00") {
+			return errors.New("invalid characters in OTA account checkpoint")
 		}
 	}
 	return nil
@@ -142,18 +169,24 @@ func mergeOTAAccounts(etc string, state otaAccountCheckpoint) (map[string][]byte
 		if err != nil {
 			return nil, err
 		}
-		saved := state.Records[db.name]
-		for _, row := range entries {
-			if row[0] != state.User && (db.name == "passwd" || db.name == "group") && row[2] == saved[2] {
-				return nil, fmt.Errorf("OTA account numeric ID collides in %s", db.name)
+		for _, account := range state.Accounts {
+			saved := account.Records[db.name]
+			if db.name == "passwd" || db.name == "group" {
+				id, _ := strconv.Atoi(saved[2])
+				for _, row := range entries {
+					existingID, err := strconv.Atoi(row[2])
+					if err != nil || row[0] != account.Name && id == existingID {
+						return nil, fmt.Errorf("OTA account numeric ID collides or is invalid in %s", db.name)
+					}
+				}
 			}
-		}
-		existing := accountRecord(entries, state.User)
-		switch {
-		case existing == nil:
-			entries = append(entries, saved)
-		case !slices.Equal(existing, saved):
-			return nil, fmt.Errorf("OTA account name collides in %s", db.name)
+			existing := accountRecord(entries, account.Name)
+			switch {
+			case existing == nil:
+				entries = append(entries, saved)
+			case !slices.Equal(existing, saved):
+				return nil, fmt.Errorf("OTA account name collides in %s", db.name)
+			}
 		}
 		if db.name == "shadow" {
 			root := accountRecord(entries, "root")
@@ -162,22 +195,24 @@ func mergeOTAAccounts(etc string, state otaAccountCheckpoint) (map[string][]byte
 			}
 			copy(root, state.RootShadow)
 		}
-		for _, binding := range state.Memberships[db.name] {
-			fieldText, group, ok := strings.Cut(binding, ":")
-			field, err := strconv.Atoi(fieldText)
-			if !ok || err != nil || (db.name != "group" && db.name != "gshadow") ||
-				(field != 3 && !(db.name == "gshadow" && field == 2)) {
-				return nil, errors.New("invalid saved account membership")
-			}
-			record := accountRecord(entries, group)
-			if record == nil {
-				return nil, errors.New("required supplementary group is missing in target")
-			}
-			members := strings.Split(record[field], ",")
-			if record[field] == "" {
-				record[field] = state.User
-			} else if !slices.Contains(members, state.User) {
-				record[field] += "," + state.User
+		for _, account := range state.Accounts {
+			for _, binding := range account.Memberships[db.name] {
+				fieldText, group, ok := strings.Cut(binding, ":")
+				field, err := strconv.Atoi(fieldText)
+				if !ok || err != nil || (db.name != "group" && db.name != "gshadow") ||
+					(field != 3 && !(db.name == "gshadow" && field == 2)) {
+					return nil, errors.New("invalid saved account membership")
+				}
+				record := accountRecord(entries, group)
+				if record == nil {
+					return nil, errors.New("required supplementary group is missing in target")
+				}
+				members := strings.Split(record[field], ",")
+				if record[field] == "" {
+					record[field] = account.Name
+				} else if !slices.Contains(members, account.Name) {
+					record[field] += "," + account.Name
+				}
 			}
 		}
 		var out strings.Builder

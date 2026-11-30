@@ -101,7 +101,20 @@ def prepare_board_network(root):
         target.chmod(0o644)
 
 
+def verify_workbench_account(root):
+    expected = 895
+    for path, fields in (("etc/passwd", (2, 3)), ("etc/group", (2,))):
+        entries = [line.split(":") for line in (root / path).read_text().splitlines()]
+        matches = [entry for entry in entries if entry[0] == "htool"]
+        if len(matches) != 1 or any(int(matches[0][field]) != expected for field in fields):
+            raise ValueError(f"{path}: htool must use reserved UID/GID {expected}")
+        for entry in entries:
+            if entry[0] != "htool" and int(entry[2]) == expected:
+                raise ValueError(f"{path}: reserved htool ID conflicts with {entry[0]}")
+
+
 def prepare(root, flavor):
+    verify_workbench_account(root)
     prepare_device_identity(root)
     prepare_board_network(root)
     apt_uid = account_id(root, "passwd", "_apt")

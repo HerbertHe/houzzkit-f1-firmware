@@ -102,7 +102,7 @@ func findRestorePlan(ctx context.Context, report portable.Report) restorePlan {
 				o.Reason += "，文件只取回到管理员目录"
 			}
 		case "zigbee":
-			o.Target = "/etc/htoold"
+			o.Target = hardwareConfigDir()
 		case "volume":
 			if !compatible {
 				o.Action = "recover-files"
@@ -123,12 +123,12 @@ func findRestorePlan(ctx context.Context, report portable.Report) restorePlan {
 				o.Reason = "还原时创建一个同名本地卷"
 			}
 		case "srv":
-			o.Target = "/srv"
+			o.Target = hostDataPath("/srv")
 		case "ssd-apps":
 			o.Reason = "本期仅支持设备本地数据还原，可在电脑检查此归档"
 		case "panel-apps":
 			if compatible {
-				o.Target = "/opt/1panel/apps"
+				o.Target = hostDataPath("/opt/1panel/apps")
 			} else {
 				o.Action = "recover-files"
 				o.Reason = "目标系统或架构不同，请核对应用版本后导入"

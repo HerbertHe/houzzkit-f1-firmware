@@ -34,25 +34,34 @@ type resetMount struct {
 var mmcPartition = regexp.MustCompile("^(/dev/(mmcblk[0-9]+)p[0-9]+)$")
 
 var resetCopyPattern = regexp.MustCompile("^\\.htool-(old|stage)-[0-9a-f]{32}-[a-z][a-z0-9-]{0,79}$")
-var resetCopyParents = []string{"/", "/home", userdataHome, "/etc", "/opt/1panel"}
+var resetCopyParents = []string{"/", "/home", userdataHome, userdataApps, userdataPanel, userdataZigbee, "/etc", "/opt/1panel"}
 
 func isResetCopy(path string) bool {
 	return slices.Contains(resetCopyParents, filepath.Dir(path)) && resetCopyPattern.MatchString(filepath.Base(path))
 }
 
 var factoryPaths = []string{
-	"/etc/htool/initialized.json", "/etc/htool/uninitialized", "/etc/htoold",
+	"/etc/htool/initialized.json", "/etc/htool/uninitialized", "/etc/htoold", userdataHardware,
 	"/root/.ssh", "/srv", "/var/lib/htool-account", "/var/lib/htool-web", "/var/lib/htoold-hardware",
 	"/var/lib/docker", "/var/lib/containerd", "/userdata/containerd", "/userdata/docker",
 	"/opt/1panel/apps", "/opt/1panel/conf", "/opt/1panel/db", "/opt/1panel/docker",
 	"/var/lib/htool-export", "/userdata/.houzzkit-identity",
 }
 
+func managedFactoryPaths() []string {
+	paths := slices.Clone(factoryPaths)
+	for i := range paths {
+		paths[i] = hostDataPath(paths[i])
+	}
+	return paths
+}
+
 var manualFactoryBackup = map[string]string{
-	"/root/.ssh":         "归档不包含 root 的 SSH 文件。需要的密钥和配置请单独保存到设备外",
-	"/opt/1panel/docker": "归档只覆盖其中的 Compose 子目录。其他自建文件请单独备份",
-	"/var/lib/docker":    "归档覆盖受支持的本地卷。仍在容器可写层的业务文件及未单独导出的自建镜像需要另行备份",
-	"/userdata/docker":   "归档覆盖受支持的本地卷。仍在容器可写层的业务文件及未单独导出的自建镜像需要另行备份",
+	"/root/.ssh":              "归档不包含 root 的 SSH 文件。需要的密钥和配置请单独保存到设备外",
+	"/opt/1panel/docker":      "归档只覆盖其中的 Compose 子目录。其他自建文件请单独备份",
+	"/var/lib/docker":         "归档覆盖受支持的本地卷。仍在容器可写层的业务文件及未单独导出的自建镜像需要另行备份",
+	userdataPanel + "/docker": "归档只覆盖其中的 Compose 子目录。其他自建文件请单独备份",
+	"/userdata/docker":        "归档覆盖受支持的本地卷。仍在容器可写层的业务文件及未单独导出的自建镜像需要另行备份",
 }
 
 func resetPending(path string) bool {
@@ -179,6 +188,16 @@ func managedUserdataHome(path string) bool {
 		(usernamePattern.MatchString(base) && !reservedNames[base] || resetCopyPattern.MatchString(base))
 }
 
+func managedUserdataApp(path string) bool {
+	switch path {
+	case userdataHardware, userdataSrv, userdataPanel + "/apps", userdataPanel + "/conf",
+		userdataPanel + "/db", userdataPanel + "/docker/compose":
+		return true
+	}
+	parent := filepath.Dir(path)
+	return (parent == userdataApps || parent == userdataPanel || parent == userdataZigbee) && resetCopyPattern.MatchString(filepath.Base(path))
+}
+
 func maintenancePathMount(path string, mounts []resetMount) error {
 	root := coveringMount("/", mounts)
 	actual := coveringMount(path, mounts)
@@ -187,7 +206,7 @@ func maintenancePathMount(path string, mounts []resetMount) error {
 	}
 	if actual != root {
 		_, userdata, err := resetFilesystem(mounts)
-		if err != nil || userdata.Target == "" || actual != userdata || (!managedDockerVolume(path) && !managedUserdataHome(path)) {
+		if err != nil || userdata.Target == "" || actual != userdata || (!managedDockerVolume(path) && !managedUserdataHome(path) && !managedUserdataApp(path)) {
 			return fmt.Errorf("路径位于独立挂载：%s", actual.Target)
 		}
 	}
@@ -253,7 +272,7 @@ func buildFactoryPlan(ctx context.Context, stateDir string) (factoryPlan, error)
 	if err != nil {
 		return plan, err
 	}
-	candidates := slices.Clone(factoryPaths)
+	candidates := managedFactoryPaths()
 	for _, account := range plan.Accounts {
 		candidates = append(candidates, account.Home)
 	}
@@ -420,7 +439,7 @@ func applyFactoryReset() error {
 	if err != nil {
 		return err
 	}
-	allowed := slices.Clone(factoryPaths)
+	allowed := managedFactoryPaths()
 	for _, name := range []string{"jobs", "uploads", "logs", "recovered", "paused-runtime.json"} {
 		allowed = append(allowed, filepath.Join(m.dir, name))
 	}

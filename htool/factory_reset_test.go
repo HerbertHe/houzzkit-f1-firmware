@@ -104,3 +104,16 @@ func TestMaintenanceMountBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestManagedUserdataAppPaths(t *testing.T) {
+	for _, path := range []string{userdataHardware, userdataSrv, userdataPanel + "/apps", userdataPanel + "/docker/compose"} {
+		if !managedUserdataApp(path) {
+			t.Errorf("managed path ignored: %s", path)
+		}
+	}
+	for _, path := range []string{"/userdata/external", userdataPanel, userdataPanel + "/apps/unknown", "/userdata/.houzzkit-identity/accounts"} {
+		if managedUserdataApp(path) {
+			t.Errorf("unknown or private path accepted: %s", path)
+		}
+	}
+}

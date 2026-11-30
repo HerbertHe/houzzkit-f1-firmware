@@ -69,7 +69,7 @@ Ubuntu 和 Armbian 分别查询各自发行版的正式 Release。排除草稿�
 
 清单信息、引导参数、实际 GPT 和设备身份需交叉核对。分区范围不符、候选镜像超出当前分区，或 Recovery 版本不达标时，页面继续提供 USB 更新入口。Recovery 更新模式需与厂商擦除模式隔离。没有可用的旧系统或本地任务记录时，Recovery 不猜测写入目标，保留原状并提供 USB 救援。
 
-构建脚本已有固定 GPT 打包模式。启用 `HOUZZKIT_FIXED_GPT=1` 时，Rockchip 整包保留参数表，并核对打包后参数表摘要。固定 GPT 模式的正式 USB 整包将附上 ext4 userdata 种子，首次挂载时扩到分区容量。相关服务启动前核对它是同一 eMMC 的独立文件系统。工作台首启状态、初始账号检查点、machine-id 检查点、家目录、SSH/HTTPS 以及 Docker 和 containerd 数据使用 userdata。离线命令可从旧根捕获最新账号记录，并在新根试启动前合并账号、权限和 machine-id。当前只接管 root 与首启普通账号，出现其他本地账号、UID/GID 冲突或新系统缺少所需组时拒绝安装。其他应用持久路径以及实际 Recovery 调用和持久启动控制仍待接入。默认发布仍采用原 USB 布局。
+构建脚本已有固定 GPT 打包模式。启用 `HOUZZKIT_FIXED_GPT=1` 时，Rockchip 整包保留参数表，并核对打包后参数表摘要。固定 GPT 模式的正式 USB 整包将附上 ext4 userdata 种子，首次挂载时扩到分区容量。相关服务启动前核对它是同一 eMMC 的独立文件系统。工作台首启状态、初始账号检查点、machine-id 检查点、家目录、SSH/HTTPS 以及 Docker 和 containerd 数据使用 userdata。离线命令可从旧根捕获最新账号记录，并在新根试启动前合并账号、权限和 machine-id。账号回放覆盖 root 和具有受管家目录的本地账号。家目录未登记、UID/GID 冲突或新系统缺少所需组时拒绝安装。固定布局保留 Zigbee 映射以及 /srv 和 1Panel 默认目录的数据。1Panel 的服务注册仍需单独接通。工作台账号使用保留的 UID/GID 895，构建时检查编号冲突。实际 Recovery 调用和持久启动控制仍待接入。默认发布仍采用原 USB 布局。
 
 Recovery 离线事务核心已实现分区完整备份、两份备份读回验证、写入并校验新镜像，以及写入中断后的双分区恢复。它依赖独立 Recovery 提供已独占且未挂载的分区和可读回的启动控制提交。当前预制 Recovery 和 U-Boot 尚未接入这个接口，工作台安装仍不可用。
 

@@ -61,7 +61,18 @@ if [[ "$mode" == fresh ]]; then
 fi
 if [[ "$storage_profile" == userdata ]]; then
   identity=/userdata/.houzzkit-identity
-  for service in htool-account htoold ssh; do
+  for path in /srv /opt/1panel; do
+    destination=/userdata/houzzkit/${path##*/}
+    if [[ -L "$rootfs$path" ]]; then
+      [[ "$(readlink "$rootfs$path")" == "$destination" ]] || exit 1
+    else
+      if [[ -e "$rootfs$path" ]]; then
+        rmdir -- "$rootfs$path"
+      fi
+      ln -s -- "$destination" "$rootfs$path"
+    fi
+  done
+  for service in htool-account htoold htool-hardware ssh 1panel 1panel-core 1panel-agent; do
     install -d -m 0755 "$rootfs/etc/systemd/system/$service.service.d"
     cat > "$rootfs/etc/systemd/system/$service.service.d/50-userdata-identity.conf" <<'EOF'
 [Unit]
@@ -79,6 +90,10 @@ EOF
 Environment=HTOOL_WEB_IDENTITY=$identity/web
 ReadWritePaths=$identity/web
 EOF
+  cat >> "$rootfs/etc/systemd/system/htool-hardware.service.d/50-userdata-identity.conf" <<'EOF'
+[Service]
+ReadWritePaths=/userdata/houzzkit/zigbee
+EOF
   cat >> "$rootfs/etc/systemd/system/ssh.service.d/50-userdata-identity.conf" <<EOF
 [Service]
 ExecStartPre=
@@ -89,6 +104,7 @@ EOF
   for type in rsa ecdsa ed25519; do
     printf 'HostKey %s/ssh/etc/ssh/ssh_host_%s_key\n' "$identity" "$type"
   done > "$rootfs/etc/ssh/sshd_config.d/00-houzzkit-host-keys.conf"
+  systemctl --root="$rootfs" enable htool-userdata-identity.service
 fi
 systemctl --root="$rootfs" enable avahi-daemon.service htool-account.socket htool-web.socket htool-redirect.socket htool-hardware.socket htool-maintenance.socket htool-maintenance.service htool-firmware-check.socket htool-factory-reset.service htool-restore-recovery.service htoold.service htool-hardware.service
 

@@ -16,12 +16,42 @@ import (
 const sharedIdentityRoot = "/userdata/.houzzkit-identity"
 const userdataHome = "/userdata/home"
 
+const userdataApps = "/userdata/houzzkit"
+const userdataZigbee = userdataApps + "/zigbee"
+const userdataHardware = userdataZigbee + "/config"
+const userdataSrv = userdataApps + "/srv"
+const userdataPanel = userdataApps + "/1panel"
+
+func usesUserdataProfile() bool {
+	_, err := os.Stat("/etc/systemd/system/htool-account.service.d/50-userdata-identity.conf")
+	return err == nil
+}
+
 func accountHome(name string) string {
-	base := "/home"
-	if _, err := os.Stat("/etc/systemd/system/htool-account.service.d/50-userdata-identity.conf"); err == nil {
-		base = userdataHome
+	if usesUserdataProfile() {
+		return filepath.Join(userdataHome, name)
 	}
-	return filepath.Join(base, name)
+	return filepath.Join("/home", name)
+}
+
+func hardwareConfigDir() string {
+	if usesUserdataProfile() {
+		return userdataHardware
+	}
+	return "/etc/htoold"
+}
+
+func hostDataPath(path string) string {
+	if !usesUserdataProfile() {
+		return path
+	}
+	if path == "/srv" {
+		return userdataSrv
+	}
+	if path == "/opt/1panel" || strings.HasPrefix(path, "/opt/1panel/") {
+		return userdataPanel + strings.TrimPrefix(path, "/opt/1panel")
+	}
+	return path
 }
 
 func prepareUserdataIdentity() error {
@@ -53,6 +83,11 @@ func prepareUserdataIdentity() error {
 		mode     os.FileMode
 	}{
 		{userdataHome, 0, 0, 0755},
+		{userdataApps, 0, 0, 0755},
+		{userdataSrv, 0, 0, 0755},
+		{userdataPanel, 0, 0, 0755},
+		{userdataZigbee, 0, 0, 0700},
+		{userdataHardware, 0, 0, 0700},
 		{"/userdata/docker", 0, 0, 0711},
 		{"/userdata/containerd", 0, 0, 0711},
 		{sharedIdentityRoot, 0, 0, 0711},
@@ -73,7 +108,12 @@ func prepareUserdataIdentity() error {
 			return err
 		}
 		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || !info.IsDir() || int(st.Uid) != entry.uid || int(st.Gid) != entry.gid || info.Mode().Perm() != entry.mode {
+		modeOK := info.Mode().Perm() == entry.mode
+		if entry.name == userdataSrv || entry.name == userdataPanel {
+			// Applications may narrow their top-level data permissions.
+			modeOK = info.Mode().Perm()&0700 == 0700 && info.Mode().Perm()&^entry.mode == 0
+		}
+		if !ok || !info.IsDir() || int(st.Uid) != entry.uid || int(st.Gid) != entry.gid || !modeOK {
 			return fmt.Errorf("invalid owner or mode for persistent identity directory %s", entry.name)
 		}
 	}

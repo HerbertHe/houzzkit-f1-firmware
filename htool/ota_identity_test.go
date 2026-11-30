@@ -20,10 +20,10 @@ func writeOTATestAccounts(t *testing.T, dir string, files map[string]string) {
 func TestOTAAccountCaptureAndRestoreUsesLatestPasswords(t *testing.T) {
 	old, target := t.TempDir(), t.TempDir()
 	writeOTATestAccounts(t, old, map[string]string{
-		"passwd":  "root:x:0:0:root:/root:/bin/bash\nowner:x:1000:1000::/userdata/home/owner:/bin/bash\n",
-		"shadow":  "root:$new-root:1:0:99999:7:::\nowner:$new-user:1:0:99999:7:::\n",
-		"group":   "root:x:0:\ndialout:x:20:owner\nowner:x:1000:\n",
-		"gshadow": "root:*::\ndialout:*::owner\nowner:!::\n",
+		"passwd":  "root:x:0:0:root:/root:/bin/bash\nowner:x:1000:1000::/userdata/home/owner:/bin/bash\nrestored:x:1001:1001::/userdata/home/restored:/bin/bash\n",
+		"shadow":  "root:$new-root:1:0:99999:7:::\nowner:$new-user:1:0:99999:7:::\nrestored:!:1:0:99999:7:::\n",
+		"group":   "root:x:0:\ndialout:x:20:owner,restored\nowner:x:1000:\nrestored:x:1001:\n",
+		"gshadow": "root:*::\ndialout:*::owner,restored\nowner:!::\nrestored:!::\n",
 	})
 	writeOTATestAccounts(t, target, map[string]string{
 		"passwd":  "root:x:0:0:root:/root:/bin/bash\n_htool:x:998:998::/nonexistent:/usr/sbin/nologin\n",
@@ -52,9 +52,9 @@ func TestOTAAccountCaptureAndRestoreUsesLatestPasswords(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, expected := range map[string][]string{
-		"shadow": {"root:$new-root:", "owner:$new-user:", "_htool:!:"},
+		"shadow": {"root:$new-root:", "owner:$new-user:", "restored:!:", "_htool:!:"},
 		"passwd": {"owner:x:1000:1000::/userdata/home/owner:", "_htool:x:998:998:"},
-		"group":  {"dialout:x:20:another,owner"},
+		"group":  {"dialout:x:20:another,owner,restored"},
 	} {
 		for _, line := range expected {
 			if !strings.Contains(string(merged[name]), line) {

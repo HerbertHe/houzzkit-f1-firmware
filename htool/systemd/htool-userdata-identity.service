@@ -9,3 +9,6 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/bin/htoold prepare-userdata-identity
 UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,12 @@
+[Unit]
+Description=Houzzkit firmware release check socket
+After=systemd-sysusers.service
+
+[Socket]
+ListenStream=/run/htool-firmware-check.sock
+SocketUser=htool
+SocketGroup=htool
+SocketMode=0600
+
+[Install]
+WantedBy=sockets.target

@@ -109,7 +109,7 @@ func backupAccounts() ([]backupAccount, error) {
 		}
 		uid, _ := strconv.Atoi(f[2])
 		gid, _ := strconv.Atoi(f[3])
-		if uid >= 1000 && uid < 60000 && gid > 0 && f[5] == "/home/"+f[0] {
+		if uid >= 1000 && uid < 60000 && gid > 0 && f[5] == accountHome(f[0]) {
 			accounts = append(accounts, backupAccount{f[0], uid, gid, f[5]})
 		}
 	}

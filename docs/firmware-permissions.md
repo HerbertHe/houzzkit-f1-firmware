@@ -16,6 +16,8 @@
 
 ## 2. 软件安装与容量验收
 
+首发镜像在打包时清空 `/etc/machine-id`，D-Bus 使用同一 ID。两种固件按板载控制器路径将 GMAC0 固定为 `eno1`，GMAC1 固定为 `eno2`。上板时按机身两个实际接口逐个插线，确认哪个口提供直连地址，再比对两台设备的系统身份和 SSH 指纹是否各自独立。
+
 先分别验证仅接 `eno1` 和两个网口都接入路由器的情况，核对 DHCP 默认路由、`/etc/resolv.conf` 指向 systemd-resolved、`resolvectl dns` 和 TUNA 域名解析。可用 `houzzkit-system-check` 采集网络与解析器状态。两个网口都有 DHCP 默认路由时，IPv4 优先使用第二网口。无 DHCP 的直连环境仍可通过 `192.168.55.1` 登录。
 
 1. 用首启创建的普通账号 SSH 登录，验证能创建和修改自己的文件。用 `id` 核对组，验证普通会话无法写系统文件或访问 Docker socket。执行 `su -` 后用 `id -u` 确认管理员身份。

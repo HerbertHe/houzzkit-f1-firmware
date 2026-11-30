@@ -8,6 +8,7 @@
   <script src="/workspace.js" defer></script>
   <script src="/hardware.js" defer></script>
   <script src="/maintenance.js" defer></script>
+  <script src="/firmware.js" defer></script>
 </head>
 <body class="workbench">
   <aside class="sidebar">
@@ -156,8 +157,39 @@ devices:
       <section data-route="/firmware" hidden>
         <h1>固件更新</h1>
         <article class="account">
-          <h2>敬请期待</h2>
-          <p class="note">版本检查将在后续版本提供。</p>
+          <h2>当前固件</h2>
+          <dl>
+            <dt>版本</dt><dd id="firmware-local-version">—</dd>
+            <dt>发行版</dt><dd id="firmware-local-distro">—</dd>
+            <dt>内核</dt><dd id="firmware-local-kernel">—</dd>
+            <dt>分区布局</dt><dd id="firmware-local-layout">—</dd>
+            <dt>上次成功检查</dt><dd id="firmware-last-check">暂无</dd>
+          </dl>
+          <p id="firmware-status" class="note" role="status">正在读取固件信息…</p>
+          <footer>
+            <button type="button" id="firmware-check" class="primary" disabled>检查更新</button>
+            <a href="https://github.com/HerbertHe/houzzkit-f1-firmware/releases">查看正式发布</a>
+            <a href="/storage">备份数据</a>
+          </footer>
+        </article>
+        <article class="account">
+          <h2>在线更新</h2>
+          <p id="ota-status" class="note" role="status">正在检查本机 OTA 能力…</p>
+          <pre id="ota-detail" hidden></pre>
+          <footer>
+            <button type="button" id="ota-preflight" disabled>检查升级空间</button>
+            <button type="button" id="ota-stage" class="primary" disabled>下载或续传</button>
+            <button type="button" id="ota-discard" disabled>清理暂存</button>
+          </footer>
+        </article>
+        <article id="firmware-candidate" class="account" hidden>
+          <h2>正式发布</h2>
+          <p><a id="firmware-release"></a></p>
+          <p id="firmware-release-meta" class="note"></p>
+          <ul id="firmware-downloads" hidden></ul>
+          <pre id="firmware-release-notes" hidden></pre>
+          <p class="note">使用 USB 刷机前，请先将备份保存到设备外并核验。</p>
+          <a href="https://github.com/HerbertHe/houzzkit-f1-firmware#刷机前准备">Windows 和 macOS 刷机指南</a>
         </article>
       </section>
     </main>

@@ -3,6 +3,7 @@ set -euo pipefail
 
 : "${RUNNER_TEMP:?Run this script with RUNNER_TEMP set to the output directory}"
 flavor=${1:-ubuntu}
+export HOUZZKIT_FIXED_GPT=${HOUZZKIT_FIXED_GPT:-0}
 sdk="$PWD/houzzkit-f1-bsp-k6199"
 armbian_profile="$PWD/houzzkit-f1-rootfs-armbian"
 rootfs="$PWD/houzzkit-f1-rootfs-ubuntu"
@@ -14,6 +15,7 @@ rootfs_image="$sdk/rootfs/ubuntu-rootfs.img"
 
 chip="$sdk/device/rockchip/.chips/rk3566_rk3568"
 partition_template="$chip/parameter-ubuntu-fit.txt"
+userdata_uuid=9f1d6f04-1742-4c3f-aa9c-426bc7408fb7
 images="$sdk/device/rockchip/common/images"
 toolchain="$sdk/prebuilts/gcc/linux-x86/aarch64/gcc-arm-10.3-2021.07-x86_64-aarch64-none-linux-gnu/bin/aarch64-none-linux-gnu-gcc"
 pack_dir="$sdk/tools/linux/Linux_Pack_Firmware/rockdev"
@@ -52,8 +54,11 @@ prepare_pack_tools() (
 
 # Check this board's static inputs before changing rootfs permissions or compiling.
 require_file "$RUNNER_TEMP/htoold-arm64"
+require_file "$RUNNER_TEMP/htool-ota-arm64"
 require_file "$RUNNER_TEMP/htoold-pam-arm64"
 require_file "$rootfs_policy"
+[[ "$HOUZZKIT_FIXED_GPT" == 0 || "$HOUZZKIT_FIXED_GPT" == 1 ]] ||
+  fail "HOUZZKIT_FIXED_GPT must be 0 or 1"
 require_file "$PWD/.github/scripts/configure-apt-sources.sh"
 require_file "$PWD/.github/scripts/houzzkit-containerd"
 require_file "$PWD/.github/scripts/houzzkit-system-check"
@@ -104,6 +109,9 @@ done
 "$toolchain" --version
 prepare_pack_tools
 
+if [[ "$HOUZZKIT_FIXED_GPT" == 1 ]]; then
+  read -r fixed_gpt_checksum _ < <(sha256sum "$partition_template")
+fi
 root_partuuid=$(sed -n 's/^uuid:rootfs=//p' "$partition_template")
 [[ "$root_partuuid" =~ ^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$ ]] ||
   fail "Invalid rootfs PARTUUID in the F1 partition table"
@@ -193,14 +201,19 @@ if [[ -n ${FIRMWARE_VERSION:-} ]]; then
   sudo install -m 0644 "$RUNNER_TEMP/houzzkit-firmware.json" "$rootfs_tree/etc/houzzkit-firmware.json"
 fi
 
+storage_profile=rootfs
+if [[ "$HOUZZKIT_FIXED_GPT" == 1 ]]; then
+  storage_profile=userdata
+fi
 sudo bash "$PWD/htool/install-rootfs.sh" "$rootfs_tree" \
-  "$RUNNER_TEMP/htoold-arm64" "$RUNNER_TEMP/htoold-pam-arm64"
+  "$RUNNER_TEMP/htoold-arm64" "$RUNNER_TEMP/htoold-pam-arm64" fresh "$RUNNER_TEMP/htool-ota-arm64" "$storage_profile"
 
-# Install the containerd storage selection before sealing either rootfs.
-for executable in docker containerd findmnt getfacl python3; do
+# Verify runtime dependencies before sealing either rootfs.
+for executable in docker containerd findmnt lsblk getfacl python3 zstd; do
   [[ -x "$rootfs_tree/usr/bin/$executable" ]] ||
-    fail "Missing container runtime executable in $flavor rootfs: /usr/bin/$executable"
+    fail "Missing executable in $flavor rootfs: /usr/bin/$executable"
 done
+# Install the containerd storage selection.
 sudo install -D -m 0755 "$PWD/.github/scripts/houzzkit-containerd" \
   "$rootfs_tree/usr/local/libexec/houzzkit-containerd"
 sudo install -D -m 0644 "$PWD/htool/systemd/containerd.service.d/10-houzzkit-storage.conf" \
@@ -208,6 +221,39 @@ sudo install -D -m 0644 "$PWD/htool/systemd/containerd.service.d/10-houzzkit-sto
 sudo install -D -m 0755 "$PWD/.github/scripts/houzzkit-system-check" \
   "$rootfs_tree/usr/local/sbin/houzzkit-system-check"
 sudo python3 "$rootfs_policy" "$rootfs_tree" "$flavor"
+if [[ "$HOUZZKIT_FIXED_GPT" == 1 ]]; then
+  # The USB image initializes userdata once. OTA only carries boot and rootfs.
+  export HOUZZKIT_USERDATA_IMAGE="$RUNNER_TEMP/houzzkit-userdata.img"
+  mke2fs -q -t ext4 -F -m 0 -U "$userdata_uuid" -L houzzkit-data "$HOUZZKIT_USERDATA_IMAGE" 64M
+  e2fsck -fn "$HOUZZKIT_USERDATA_IMAGE"
+  sudo install -d -m 0755 "$rootfs_tree/userdata"
+  sudo python3 - "$rootfs_tree/etc/docker/daemon.json" <<'PY_USERDATA'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+settings = json.loads(path.read_text())
+settings["data-root"] = "/userdata/docker"
+path.write_text(json.dumps(settings, indent=2) + "\n")
+PY_USERDATA
+  for service in docker containerd; do
+    sudo install -d -m 0755 "$rootfs_tree/usr/lib/systemd/system/$service.service.d"
+    sudo tee "$rootfs_tree/usr/lib/systemd/system/$service.service.d/20-houzzkit-userdata.conf" >/dev/null <<'EOF'
+[Unit]
+Requires=htool-userdata-identity.service
+After=htool-userdata-identity.service
+EOF
+  done
+  sudo tee -a "$rootfs_tree/usr/lib/systemd/system/containerd.service.d/20-houzzkit-userdata.conf" >/dev/null <<'EOF'
+
+[Service]
+ExecStart=
+ExecStart=/usr/local/libexec/houzzkit-containerd --root /userdata/containerd
+EOF
+  printf '\nUUID=%s /userdata ext4 defaults,nodev,nosuid,x-systemd.growfs 0 2\n' "$userdata_uuid" |
+    sudo tee -a "$rootfs_tree/etc/fstab" >/dev/null
+fi
 
 # Size from allocated blocks, with space for the ext4 journal and inode tables.
 read -r used_mib _ < <(sudo du -sm "$rootfs_tree")
@@ -248,6 +294,10 @@ LC_ALL=C dumpe2fs -h "$rootfs_image" |
   # The BSP recalculates rootfs and userdata boundaries during update.img packing.
   packed_parameter="$pack_dir/parameter.txt"
   require_file "$packed_parameter"
+  if [[ "$HOUZZKIT_FIXED_GPT" == 1 ]]; then
+    printf '%s  %s\n' "$fixed_gpt_checksum" "$packed_parameter" | sha256sum --check --status ||
+      fail "Rockchip packaging changed the fixed GPT template"
+  fi
   read -r packed_sectors packed_start <<< "$(rootfs_partition "$packed_parameter")"
   userdata_start=$(sed -nE 's/.*,-@(0x[[:xdigit:]]+)\(userdata:grow\).*/\1/p' "$packed_parameter")
   [[ "$packed_sectors" =~ ^0x[0-9a-fA-F]+$ && "$packed_start" =~ ^0x[0-9a-fA-F]+$ &&
@@ -264,11 +314,63 @@ LC_ALL=C dumpe2fs -h "$rootfs_image" |
 
   manifest="$pack_dir/package-file"
   require_file "$manifest"
+  if [[ "$HOUZZKIT_FIXED_GPT" == 1 ]]; then
+    [[ "$pack_dir/userdata.img" -ef "$HOUZZKIT_USERDATA_IMAGE" ]] ||
+      fail "Rockchip packaging selected different userdata bytes"
+    awk '$1 == "userdata" && $2 == "userdata.img" { found = 1 } END { exit !found }' "$manifest" ||
+      fail "Fixed-layout USB package is missing the ext4 userdata seed"
+  fi
   for input in MiniLoaderAll.bin parameter.txt uboot.img boot.img recovery.img misc.img rootfs.img; do
     require_file "output/firmware/$input"
     awk -v name="$input" '$2 == name { found = 1 } END { exit !found }' "$manifest" ||
       fail "Rockchip package manifest is missing: $input"
   done
+  boot_sectors=$(sed -nE 's/.*[, ](0x[[:xdigit:]]+)@0x[[:xdigit:]]+\(boot(:bootable)?\).*/\1/p' "$packed_parameter")
+  [[ "$boot_sectors" =~ ^0x[[:xdigit:]]+$ ]] ||
+    fail "Cannot parse the packed boot partition capacity"
+  [[ "$pack_dir/boot.img" -ef output/firmware/boot.img ]] ||
+    fail "Rockchip packaging selected a different boot image"
+  boot_bytes=$(stat -Lc %s "$pack_dir/boot.img")
+  (( boot_bytes <= boot_sectors * 512 )) ||
+    fail "Packed boot image has $boot_bytes bytes, exceeding its partition"
+  recovery_sectors=$(sed -nE 's/.*[, ](0x[[:xdigit:]]+)@0x[[:xdigit:]]+\(recovery\).*/\1/p' "$packed_parameter")
+  [[ "$recovery_sectors" =~ ^0x[[:xdigit:]]+$ ]] ||
+    fail "Cannot parse the packed recovery partition capacity"
+  [[ "$pack_dir/recovery.img" -ef output/firmware/recovery.img ]] ||
+    fail "Rockchip packaging selected a different recovery image"
+  recovery_bytes=$(stat -Lc %s "$pack_dir/recovery.img")
+  (( recovery_bytes <= recovery_sectors * 512 )) ||
+    fail "Packed recovery image has $recovery_bytes bytes, exceeding its partition"
+  printf 'firmware: flavor=%s stage=verify-recovery bytes=%s partition_bytes=%s\n' \
+    "$flavor" "$recovery_bytes" "$((recovery_sectors * 512))"
+
+  # Only a provisioned OTA layout may emit online-update assets. Always use
+  # the exact boot and rootfs images checked against the packed partition table.
+  if [[ -f "$RUNNER_TEMP/houzzkit-firmware.json" &&
+        "$(jq -r '.partition_layout_id' "$RUNNER_TEMP/houzzkit-firmware.json")" == rockchip-gpt-recovery-ota-v1 ]]; then
+    [[ "$HOUZZKIT_FIXED_GPT" == 1 ]] || fail "OTA assets require fixed GPT"
+    descriptor="$rootfs_tree/etc/houzzkit-ota/device.json"
+    require_file "$descriptor"
+    IFS=$'\t' read -r recovery control data minimum < <(jq -er '
+      .device | [.recovery_protocol, .control_protocol, .data_schema, .recovery_version] |
+      select(all(.[]; type == "number" and . > 0 and . == floor)) | @tsv
+    ' "$descriptor")
+    [[ "$FIRMWARE_VERSION" =~ ^houzzkit-firmware-(ubuntu|armbian)-([0-9]{4})_([0-9]{2})_([0-9]{2})(_([1-9][0-9]{0,5}))?$ ]] ||
+      fail "Invalid OTA release sequence"
+    day="${BASH_REMATCH[2]}${BASH_REMATCH[3]}${BASH_REMATCH[4]}"
+    serial="${BASH_REMATCH[6]:-0}"
+    sequence=$((10#$day * 1000000 + 10#$serial + 1))
+    (
+      cd "$sdk/../htool"
+      CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/htool-ota-host" ./cmd/htool-ota
+    )
+    "$RUNNER_TEMP/htool-ota-host" pack -dir "$RUNNER_TEMP/ota" \
+      -metadata "$RUNNER_TEMP/houzzkit-firmware.json" \
+      -boot "$pack_dir/boot.img" -rootfs "$pack_dir/rootfs.img" \
+      -sequence "$sequence" -minimum-recovery "$minimum" -recovery-protocol "$recovery" \
+      -control-protocol "$control" -data-schema "$data"
+  fi
+
   image=output/firmware/update.img
   require_file "$image"
   # The BSP publishes this path as a symlink. zstd expects a regular file.

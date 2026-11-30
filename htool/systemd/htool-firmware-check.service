@@ -1,0 +1,17 @@
+[Unit]
+Description=Houzzkit read-only firmware release checker
+
+[Service]
+Sockets=htool-firmware-check.socket
+User=htool-release
+Group=htool-release
+ExecStart=/usr/local/bin/htoold firmware-check
+StateDirectory=htool-firmware-check
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

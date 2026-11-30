@@ -34,7 +34,7 @@ type resetMount struct {
 var mmcPartition = regexp.MustCompile("^(/dev/(mmcblk[0-9]+)p[0-9]+)$")
 
 var resetCopyPattern = regexp.MustCompile("^\\.htool-(old|stage)-[0-9a-f]{32}-[a-z][a-z0-9-]{0,79}$")
-var resetCopyParents = []string{"/", "/home", "/etc", "/opt/1panel"}
+var resetCopyParents = []string{"/", "/home", userdataHome, "/etc", "/opt/1panel"}
 
 func isResetCopy(path string) bool {
 	return slices.Contains(resetCopyParents, filepath.Dir(path)) && resetCopyPattern.MatchString(filepath.Base(path))
@@ -43,15 +43,16 @@ func isResetCopy(path string) bool {
 var factoryPaths = []string{
 	"/etc/htool/initialized.json", "/etc/htool/uninitialized", "/etc/htoold",
 	"/root/.ssh", "/srv", "/var/lib/htool-account", "/var/lib/htool-web", "/var/lib/htoold-hardware",
-	"/var/lib/docker", "/var/lib/containerd", "/userdata/containerd",
+	"/var/lib/docker", "/var/lib/containerd", "/userdata/containerd", "/userdata/docker",
 	"/opt/1panel/apps", "/opt/1panel/conf", "/opt/1panel/db", "/opt/1panel/docker",
-	"/var/lib/htool-export",
+	"/var/lib/htool-export", "/userdata/.houzzkit-identity",
 }
 
 var manualFactoryBackup = map[string]string{
 	"/root/.ssh":         "归档不包含 root 的 SSH 文件。需要的密钥和配置请单独保存到设备外",
 	"/opt/1panel/docker": "归档只覆盖其中的 Compose 子目录。其他自建文件请单独备份",
 	"/var/lib/docker":    "归档覆盖受支持的本地卷。仍在容器可写层的业务文件及未单独导出的自建镜像需要另行备份",
+	"/userdata/docker":   "归档覆盖受支持的本地卷。仍在容器可写层的业务文件及未单独导出的自建镜像需要另行备份",
 }
 
 func resetPending(path string) bool {
@@ -149,9 +150,11 @@ func resetPathSafe(path string, mounts []resetMount, root, userdata resetMount, 
 	}
 	for _, m := range mounts {
 		if mountedUnder(m.Target, path) {
-			dockerLayer := m.Fstype == "overlay" && strings.HasPrefix(m.Target, "/var/lib/docker/overlay2/") &&
+			dockerLayer := m.Fstype == "overlay" && (strings.HasPrefix(m.Target, "/var/lib/docker/overlay2/") ||
+				strings.HasPrefix(m.Target, "/userdata/docker/overlay2/")) &&
 				strings.HasSuffix(m.Target, "/merged")
-			dockerSHM := m.Fstype == "tmpfs" && strings.HasPrefix(m.Target, "/var/lib/docker/containers/") &&
+			dockerSHM := m.Fstype == "tmpfs" && (strings.HasPrefix(m.Target, "/var/lib/docker/containers/") ||
+				strings.HasPrefix(m.Target, "/userdata/docker/containers/")) &&
 				strings.HasSuffix(m.Target, "/mounts/shm")
 			if preview && (dockerLayer || dockerSHM) {
 				continue
@@ -162,8 +165,20 @@ func resetPathSafe(path string, mounts []resetMount, root, userdata resetMount, 
 	return nil
 }
 
-// Backup and restore only manage paths on the system filesystem. In
-// particular, a bind mount can share a device number with its parent.
+// Only Docker-managed volumes and their restore siblings are allowed on userdata.
+func managedDockerVolume(path string) bool {
+	root := "/userdata/docker/volumes"
+	leaf := filepath.Base(path)
+	return filepath.Dir(filepath.Dir(path)) == root && (leaf == "_data" || resetCopyPattern.MatchString(leaf)) &&
+		volumeName.MatchString(filepath.Base(filepath.Dir(path)))
+}
+
+func managedUserdataHome(path string) bool {
+	base := filepath.Base(path)
+	return filepath.Dir(path) == userdataHome &&
+		(usernamePattern.MatchString(base) && !reservedNames[base] || resetCopyPattern.MatchString(base))
+}
+
 func maintenancePathMount(path string, mounts []resetMount) error {
 	root := coveringMount("/", mounts)
 	actual := coveringMount(path, mounts)
@@ -171,7 +186,10 @@ func maintenancePathMount(path string, mounts []resetMount) error {
 		return errors.New("无法确认系统挂载")
 	}
 	if actual != root {
-		return fmt.Errorf("路径位于独立挂载：%s", actual.Target)
+		_, userdata, err := resetFilesystem(mounts)
+		if err != nil || userdata.Target == "" || actual != userdata || (!managedDockerVolume(path) && !managedUserdataHome(path)) {
+			return fmt.Errorf("路径位于独立挂载：%s", actual.Target)
+		}
 	}
 	for _, m := range mounts {
 		if m.Target != "" && mountedUnder(m.Target, path) {
@@ -186,7 +204,7 @@ func verifyStockRuntime(ctx context.Context) error {
 		var opts struct {
 			Root string `json:"data-root"`
 		}
-		if json.Unmarshal(data, &opts) != nil || opts.Root != "" && opts.Root != "/var/lib/docker" {
+		if json.Unmarshal(data, &opts) != nil || opts.Root != "" && opts.Root != "/var/lib/docker" && opts.Root != "/userdata/docker" {
 			return errors.New("恢复出厂仅支持固件默认 Docker 存储布局")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -407,7 +425,7 @@ func applyFactoryReset() error {
 		allowed = append(allowed, filepath.Join(m.dir, name))
 	}
 	for _, a := range plan.Accounts {
-		if !usernamePattern.MatchString(a.Name) || a.Home != "/home/"+a.Name || a.UID < 1000 || a.UID >= 60000 {
+		if !usernamePattern.MatchString(a.Name) || a.Home != accountHome(a.Name) || a.UID < 1000 || a.UID >= 60000 {
 			return errors.New("invalid factory reset account")
 		}
 		allowed = append(allowed, a.Home)
@@ -462,7 +480,15 @@ func applyFactoryReset() error {
 			}
 		}
 	}
-	if err := atomicWrite("/etc/docker/daemon.json", []byte("{\"log-driver\":\"json-file\",\"log-opts\":{\"max-size\":\"10m\",\"max-file\":\"3\"}}\n")); err != nil {
+	config := map[string]any{"log-driver": "json-file", "log-opts": map[string]string{"max-size": "10m", "max-file": "3"}}
+	if resetPending("/usr/lib/systemd/system/docker.service.d/20-houzzkit-userdata.conf") {
+		config["data-root"] = "/userdata/docker"
+	}
+	settings, err := json.Marshal(config)
+	if err != nil {
+		return err
+	}
+	if err := atomicWrite("/etc/docker/daemon.json", append(settings, '\n')); err != nil {
 		return err
 	}
 	if err := exec.CommandContext(ctx, "/usr/sbin/usermod", "-p", "!", "root").Run(); err != nil {

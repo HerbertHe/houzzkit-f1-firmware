@@ -90,6 +90,12 @@ build_firmware()
 	fi
 
 	pack_extra_partitions
+	if [ "$HOUZZKIT_FIXED_GPT" = 1 ]; then
+		if [ ! -s "$HOUZZKIT_USERDATA_IMAGE" ]; then
+			fatal "Fixed-layout firmware requires its userdata filesystem image"
+		fi
+		link_image "$HOUZZKIT_USERDATA_IMAGE" "$RK_FIRMWARE_DIR/userdata.img"
+	fi
 
 	if [ "$RK_SECURITY" ]; then
 		# Link non-security images

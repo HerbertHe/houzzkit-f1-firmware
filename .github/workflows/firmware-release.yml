@@ -74,7 +74,8 @@ jobs:
             --arg run "$GITHUB_RUN_ID" '
               select(.version == $tag and .source_commit == $sha and .flavor == $flavor and
                 .board == "houzzkit-force1" and .build_run_id == $run and
-                .partition_layout_id == "rockchip-gpt-single-rootfs-v1" and
+                (.partition_layout_id == "rockchip-gpt-single-rootfs-v1" or
+                 .partition_layout_id == "rockchip-gpt-recovery-ota-v1") and
                 (.partition_template_sha256 | test("^[a-f0-9]{64}$")) and
                 (.distribution_version | test("^[0-9A-Za-z._-]+$")) and
                 (.kernel_release | test("^[0-9][A-Za-z0-9._+-]*$"))) |
@@ -84,6 +85,40 @@ jobs:
           draft_options=()
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             draft_options=(--prerelease)
+          fi
+
+          ota_assets=()
+          if [[ "$layout" == rockchip-gpt-recovery-ota-v1 && "$GITHUB_EVENT_NAME" != pull_request && "$GITHUB_REF" == refs/heads/main ]]; then
+            # The build supplies OTA assets from the same packed boot/rootfs images.
+            # Publishing only verifies their manifest and file sizes here.
+            ota_entries=$(jq -er --arg tag "$tag" --arg sha "$SOURCE_SHA" --arg flavor "$flavor" \
+              --arg layout "$layout" '
+              select(.format == 1 and .purpose == "recovery-ota" and
+                .version == $tag and .source_commit == $sha and .flavor == $flavor and
+                .layout == $layout and .board == "houzzkit-force1" and .architecture == "arm64" and
+                (.assets | type == "array" and length > 0 and length <= 64 and
+                 all(.[]; (.name | type == "string") and (.bytes | type == "number") and
+                   (.sha256 | test("^[a-f0-9]{64}$")))) and
+                .download_bytes == ([.assets[].bytes] | add)) |
+              .assets[] |
+              [.name, .bytes] | @tsv
+            ' ota/manifest.json)
+            count=$(printf '%s\n' "$ota_entries" | wc -l)
+            i=0
+            while IFS=$'\t' read -r name size; do
+              expected=firmware-ota.tar.zst
+              if ((count > 1)); then
+                printf -v expected 'firmware-ota.tar.zst.part-%03d' "$i"
+              fi
+              [[ "$name" == "$expected" && "$size" =~ ^[1-9][0-9]{0,9}$ && -f "ota/$name" &&
+                ! -L "ota/$name" && $(stat -c %s -- "ota/$name") == "$size" && "$size" -lt 2000000000 ]] || {
+                echo "::error::OTA asset name, size or file type does not match the manifest"
+                exit 1
+              }
+              ota_assets+=("ota/$name")
+              i=$((i + 1))
+            done <<< "$ota_entries"
+            ota_assets+=(ota/manifest.json)
           fi
 
           image="$tag.img.zst"
@@ -120,7 +155,7 @@ jobs:
               --notes-file "$notes" "${draft_options[@]}"
           fi
           mv houzzkit-firmware.json "$tag.json"
-          gh release upload "$tag" "${assets[@]}" "$tag.sha256" "$tag.json"
+          gh release upload "$tag" "${assets[@]}" "$tag.sha256" "$tag.json" "${ota_assets[@]}"
           gh release edit "$tag" --draft=false --verify-tag --notes-file "$notes" --latest=false
 
   update-latest:

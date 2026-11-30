@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for expired Houzzkit OTA downloads
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=1h
+Unit=htool-ota-prune.service
+
+[Install]
+WantedBy=timers.target

@@ -13,11 +13,19 @@ PTP_HELPER = "/usr/lib/aarch64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-ptp-help
 APT_DIRS = ("/var/lib/apt/lists", "/var/cache/apt/archives")
 APT_PARTIALS = tuple(f"{directory}/partial" for directory in APT_DIRS)
 RESOLVER = "/run/systemd/resolve/stub-resolv.conf"
+BOARD_ETHERNET = {"eno1": "platform-fe2a0000.ethernet", "eno2": "platform-fe010000.ethernet"}
+NETWORK_CONFIGURATION = {
+    f"/etc/systemd/network/10-houzzkit-{name}.link":
+        f"[Match]\nPath={path}\n\n[Link]\nNamePolicy=\nName={name}\nMACAddressPolicy=persistent\n"
+    for name, path in BOARD_ETHERNET.items()
+}
 NETWORK_LINKS = (
     "multi-user.target.wants/systemd-networkd.service",
     "sysinit.target.wants/systemd-resolved.service",
 )
 MAINTENANCE_LINKS = {
+    "timers.target.wants/htool-ota-prune.timer": "htool-ota-prune.timer",
+    "sockets.target.wants/htool-firmware-check.socket": "htool-firmware-check.socket",
     "multi-user.target.wants/htool-factory-reset.service": "htool-factory-reset.service",
     "htool-account.socket.requires/htool-factory-reset.service": "htool-factory-reset.service",
     "docker.service.requires/htool-factory-reset.service": "htool-factory-reset.service",
@@ -29,6 +37,16 @@ TTY_RULES = ("51-tty.rules", "51-ttyusb.rules")
 POSIX_ACLS = ("system.posix_acl_access", "system.posix_acl_default")
 ACL_PARENTS = ("/", "/etc", "/var", "/var/lib")
 UNITS = {
+    "/usr/lib/systemd/system/htool-ota-prune.timer": ("OnUnitActiveSec=1h",),
+    "/usr/lib/systemd/system/htool-ota-prune.service": (
+        "ConditionPathExists=/etc/houzzkit-ota/device.json", "ExecStart=/usr/local/bin/htool-ota prune-device",
+    ),
+    "/usr/lib/systemd/system/htool-firmware-check.service": (
+        "User=htool-release", "PrivateDevices=yes", "StateDirectoryMode=0700",
+    ),
+    "/usr/lib/systemd/system/htool-firmware-check.socket": (
+        "SocketUser=htool", "SocketMode=0600",
+    ),
     "/usr/lib/systemd/system/htoold.service": ("User=htool", "ProtectSystem=strict"),
     "/usr/lib/systemd/system/htool-account.service": ("ReadWritePaths=/etc /home",),
     "/usr/lib/systemd/system/htool-account.socket": ("SocketUser=htool", "SocketMode=0600"),
@@ -59,7 +77,33 @@ def account_id(root, database, name):
     raise ValueError(f"{database}: missing {name}")
 
 
+def prepare_device_identity(root):
+    machine_id = root / "etc/machine-id"
+    machine_id.unlink(missing_ok=True)
+    machine_id.touch(mode=0o444)
+
+    # D-Bus may otherwise provide the cloned ID when systemd initializes it.
+    dbus = root / "var/lib/dbus/machine-id"
+    dbus.parent.mkdir(parents=True, exist_ok=True)
+    dbus.unlink(missing_ok=True)
+    dbus.symlink_to("/etc/machine-id")
+    (root / "var/lib/systemd/random-seed").unlink(missing_ok=True)
+
+
+def prepare_board_network(root):
+    network_dir = root / "etc/systemd/network"
+    network_dir.mkdir(parents=True, exist_ok=True)
+    (network_dir / "50-friendlyelec.link").unlink(missing_ok=True)
+    for path, config in NETWORK_CONFIGURATION.items():
+        target = root / path.lstrip("/")
+        target.unlink(missing_ok=True)
+        target.write_text(config)
+        target.chmod(0o644)
+
+
 def prepare(root, flavor):
+    prepare_device_identity(root)
+    prepare_board_network(root)
     apt_uid = account_id(root, "passwd", "_apt")
     account_id(root, "group", "docker")
     directories = {"/home": (0, 0o755), "/tmp": (0, 0o1777), "/var/tmp": (0, 0o1777)}
@@ -145,10 +189,13 @@ def expected_modes(root):
         "/usr/bin/su": ((0, 0, 0o4755),),
         "/usr/bin/sudo": ((0, 0, 0o4755),),
         "/usr/local/bin/htoold": ((0, 0, 0o755),),
+        "/usr/local/bin/htool-ota": ((0, 0, 0o755),),
         "/usr/local/libexec/htoold-pam": ((0, 0, 0o750),),
         "/usr/local/libexec/houzzkit-containerd": ((0, 0, 0o755),),
         "/usr/local/sbin/houzzkit-system-check": ((0, 0, 0o755),),
     }
+    entries["/etc/machine-id"] = ((0, 0, 0o444),)
+    entries.update({path: ((0, 0, 0o644),) for path in NETWORK_CONFIGURATION})
     entries.update({path: ((0, 0, 0o755),) for path in APT_DIRS})
     entries.update({path: ((apt_uid, 0, 0o700),) for path in APT_PARTIALS})
     entries.update({path: ((0, 0, 0o644),) for path in UNITS})
@@ -194,6 +241,19 @@ def verify(root, flavor, image):
     _, details = image_metadata(image, "/etc/resolv.conf")
     if f'Fast link dest: "{RESOLVER}"' not in details:
         raise ValueError(f"/etc/resolv.conf: missing resolved stub link in the image")
+    _, details = image_metadata(image, "/etc/machine-id")
+    if not re.search(r"\bSize:\s+0(?:\s|$)", details):
+        raise ValueError("fresh image includes a preconfigured machine ID")
+    _, details = image_metadata(image, "/var/lib/dbus/machine-id")
+    if 'Fast link dest: "/etc/machine-id"' not in details:
+        raise ValueError("D-Bus must share the system machine ID")
+    for path, config in NETWORK_CONFIGURATION.items():
+        packed = subprocess.run(
+            ["debugfs", "-R", f"cat {path}", str(image)],
+            check=True, capture_output=True, text=True,
+        )
+        if packed.stdout != config:
+            raise ValueError(f"{path}: onboard Ethernet naming rule differs in the image")
     for link in NETWORK_LINKS:
         if not (root / "etc/systemd/system" / link).is_symlink():
             raise ValueError(f"{link}: expected a link enabling the network service")

@@ -101,6 +101,10 @@ func deviceCertificates(dir string) func(*tls.ClientHelloInfo) (*tls.Certificate
 }
 
 func runWeb(listener net.Listener) error {
+	identityDir := os.Getenv("HTOOL_WEB_IDENTITY")
+	if identityDir == "" {
+		identityDir = "/var/lib/htool-web"
+	}
 	server := &http.Server{
 		Handler:           newWebHandler(),
 		ReadHeaderTimeout: 5 * time.Second,
@@ -108,7 +112,7 @@ func runWeb(listener net.Listener) error {
 		WriteTimeout:      40 * time.Second,
 		IdleTimeout:       30 * time.Second,
 		MaxHeaderBytes:    8192,
-		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: deviceCertificates("/var/lib/htool-web")},
+		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: deviceCertificates(identityDir)},
 	}
 	return server.ServeTLS(listener, "", "")
 }
@@ -136,6 +140,11 @@ func runAccounts(listener net.Listener) error {
 		guardPath: "/etc/htool/initialized.json",
 		freshPath: "/etc/htool/uninitialized",
 		resetPath: filepath.Join(maintenanceDir, resetFile),
+	}
+	if path := os.Getenv("HTOOL_ACCOUNT_IDENTITY"); path != "" {
+		service.statePath = path
+		service.guardPath = filepath.Join(filepath.Dir(path), "initialized.json")
+		service.checkpointPath = filepath.Join(filepath.Dir(path), "accounts.json")
 	}
 	for {
 		conn, err := listener.Accept()
@@ -169,6 +178,18 @@ func runAccounts(listener net.Listener) error {
 }
 
 func main() {
+	if len(os.Args) == 2 && (os.Args[1] == "capture-ota-identity" || os.Args[1] == "restore-ota-identity") {
+		if err := offlineOTAIdentity(os.Args[1] == "restore-ota-identity"); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "prepare-userdata-identity" {
+		if err := prepareUserdataIdentity(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "apply-factory-reset" {
 		if err := applyFactoryReset(); err != nil {
 			log.Fatal(err)
@@ -188,7 +209,7 @@ func main() {
 		return
 	}
 	if len(os.Args) != 2 {
-		log.Fatal("usage: htoold web|redirect|account|hardware|maintenance|backup")
+		log.Fatal("usage: htoold web|redirect|account|hardware|maintenance|firmware-check|backup")
 	}
 	listener, err := activatedListener()
 	if err != nil {
@@ -213,8 +234,10 @@ func main() {
 		err = runHardware(listener)
 	case "maintenance":
 		err = runMaintenance(listener)
+	case "firmware-check":
+		err = runFirmwareCheck(listener)
 	default:
-		err = errors.New("usage: htoold web|redirect|account|hardware|maintenance|backup")
+		err = errors.New("usage: htoold web|redirect|account|hardware|maintenance|firmware-check|backup")
 	}
 	log.Fatal(err)
 }

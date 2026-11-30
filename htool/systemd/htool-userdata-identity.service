@@ -1,0 +1,11 @@
+[Unit]
+Description=Initialize Houzzkit device identity on eMMC userdata
+RequiresMountsFor=/userdata
+After=htool-factory-reset.service
+Before=htool-account.service htoold.service ssh.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/htoold prepare-userdata-identity
+UMask=0077

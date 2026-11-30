@@ -230,6 +230,8 @@ func (m *maintenance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
+	case "/api/v1/firmware/ota", "/api/v1/firmware/ota/preflight", "/api/v1/firmware/ota/stage", "/api/v1/firmware/ota/discard":
+		m.firmwareOTA(w, r)
 	case "/api/v1/storage/reset-preview", "/api/v1/storage/reset":
 		m.factoryReset(w, r, owner)
 	case "/api/v1/storage/inventory":

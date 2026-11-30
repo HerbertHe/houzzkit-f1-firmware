@@ -4,6 +4,7 @@ network:
   ethernets:
     # 管理口（DHCP 和直连地址）
     eno1:
+      optional: true
       dhcp4: true
       dhcp4-overrides:
         route-metric: 600

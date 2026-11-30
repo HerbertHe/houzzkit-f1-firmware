@@ -135,6 +135,8 @@ func (h webHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
+	case "/api/v1/firmware", "/api/v1/firmware/check":
+		h.firmware(w, r, host)
 	case "/api/v1/setup", "/api/v1/login", "/api/v1/logout", "/api/v1/hardware/binding":
 		if !allowMethod(w, r, http.MethodPost) {
 			return
@@ -182,7 +184,7 @@ func (h webHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			h.hardware(w, r, operation)
 		}
-	case "/style.css", "/app.js", "/login.js", "/workspace.js", "/hardware.js", "/maintenance.js":
+	case "/style.css", "/app.js", "/login.js", "/workspace.js", "/hardware.js", "/maintenance.js", "/firmware.js":
 		if allowMethod(w, r, http.MethodGet, http.MethodHead) {
 			http.ServeFileFS(w, r, assets, "web"+r.URL.Path)
 		}

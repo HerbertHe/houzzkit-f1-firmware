@@ -200,8 +200,11 @@ build_updateimg()
 		rm -f rootfs.img
 	fi
 
-	# Prepare package-file
-	if [ "$PKG_FILE" ]; then
+	# The fixed-layout USB image initializes userdata from the generated seed.
+	if [ "$TYPE" = update ] && [ "$HOUZZKIT_FIXED_GPT" = 1 ]; then
+		[ -s userdata.img ] || { echo "Fixed-layout USB image is missing userdata.img" >&2; exit 1; }
+		gen_package_file "$TYPE" > package-file
+	elif [ "$PKG_FILE" ]; then
 		PKG_FILE="$CHIP_DIR/$PKG_FILE"
 		if [ ! -r "$PKG_FILE" ]; then
 			echo "$PKG_FILE not exists!"
@@ -221,7 +224,10 @@ build_updateimg()
 		exit 1
 	fi
 
-	resize_rootfs_partition
+	# Recovery OTA must reuse the USB baseline's exact partition table.
+	if [ "$TYPE" != update ] || [ "${HOUZZKIT_FIXED_GPT:-0}" != 1 ]; then
+		resize_rootfs_partition
+	fi
 
 	TAG=RK$(hexdump -s 21 -n 4 -e '4 "%c"' MiniLoaderAll.bin | rev)
 	"$RK_PACK_TOOL_DIR/afptool" -pack ./ update.raw.img

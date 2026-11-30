@@ -52,6 +52,7 @@ type setup struct {
 	accounts             accounts
 	statePath, guardPath string
 	freshPath, resetPath string
+	checkpointPath       string
 	loginLimiter         loginLimiter
 }
 
@@ -281,6 +282,11 @@ func (s *setup) apply(request setupRequest) result {
 	if err := s.accounts.password("root", request.RootPassword); err != nil {
 		return setupFailure("set_root_password_failed", "无法设置管理员密码", err)
 	}
+	if s.checkpointPath != "" {
+		if err := captureSetupAccounts("/etc", s.checkpointPath, entry.Username); err != nil {
+			return setupFailure("checkpoint_account_failed", "无法保存共享账号状态", err)
+		}
+	}
 	entry.Complete = true
 	if err := saveJournal(s.guardPath, entry); err != nil {
 		return setupFailure("write_completion_marker_failed", "无法保存首启完成标记", err)
@@ -338,7 +344,7 @@ func (systemAccounts) nameAvailable(name string) (bool, error) {
 			return false, err
 		}
 	}
-	if _, err := os.Lstat(filepath.Join("/home", name)); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(accountHome(name)); !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
 	return true, nil
@@ -346,7 +352,7 @@ func (systemAccounts) nameAvailable(name string) (bool, error) {
 
 func (systemAccounts) create(name, marker string) error {
 	cmd := exec.Command("/usr/sbin/useradd", "--create-home", "--user-group", "--key", "HOME_MODE=0750", "--shell", "/bin/bash",
-		"--comment", marker, "--", name)
+		"--home-dir", accountHome(name), "--comment", marker, "--", name)
 	return runAccountCommand(cmd, "")
 }
 

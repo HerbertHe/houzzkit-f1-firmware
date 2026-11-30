@@ -72,7 +72,7 @@ func findRestorePlan(ctx context.Context, report portable.Report) restorePlan {
 		switch item.Kind {
 		case "home":
 			if usernamePattern.MatchString(item.Name) && !reservedNames[item.Name] && item.UID >= 1000 && item.UID < 60000 && item.GID > 0 && item.GID < 60000 {
-				o.Target = "/home/" + item.Name
+				o.Target = accountHome(item.Name)
 				account, err := user.Lookup(item.Name)
 				if err == nil {
 					if account.HomeDir != o.Target || account.Uid != strconv.Itoa(item.UID) || account.Gid != strconv.Itoa(item.GID) {

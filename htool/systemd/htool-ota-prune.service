@@ -1,0 +1,12 @@
+[Unit]
+Description=Prune expired Houzzkit OTA downloads
+ConditionPathExists=/etc/houzzkit-ota/device.json
+ConditionPathExists=/userdata/.houzzkit-ota-stage/.houzzkit-stage
+RequiresMountsFor=/userdata /var/lib/htool-maintenance
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/htool-ota prune-device
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077

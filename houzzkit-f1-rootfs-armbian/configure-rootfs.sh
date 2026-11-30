@@ -25,12 +25,14 @@ printf 'VERSION=%s\nBOARD=houzzkit-force1\nBOARD_NAME="Houzzkit Force1"\nARCH=ar
 printf '127.0.0.1 localhost\n127.0.1.1 houzzkit\n::1 localhost ip6-localhost ip6-loopback\n' > "$rootfs/etc/hosts"
 printf 'PARTUUID=%s / ext4 defaults 0 1\n' "$root_partuuid" > "$rootfs/etc/fstab"
 ln -sfn /run/systemd/resolve/stub-resolv.conf "$rootfs/etc/resolv.conf"
-truncate -s 0 "$rootfs/etc/machine-id"
 rm -f "$rootfs/root/.not_logged_in_yet" "$rootfs/usr/sbin/policy-rc.d"
 # Keep the direct-connect address while accepting a DHCP lease on eno1.
 cat > "$rootfs/etc/systemd/network/10-houzzkit-eno1.network" <<'EOF'
 [Match]
 Name=eno1
+
+[Link]
+RequiredForOnline=no
 
 [Network]
 DHCP=ipv4
@@ -42,6 +44,9 @@ EOF
 cat > "$rootfs/etc/systemd/network/20-houzzkit-ethernet.network" <<'EOF'
 [Match]
 Name=en* eth*
+
+[Link]
+RequiredForOnline=no
 
 [Network]
 DHCP=yes

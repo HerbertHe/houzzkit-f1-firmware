@@ -8,6 +8,10 @@ project=$(dirname "$(realpath "$0")")
 rootfs=$(realpath "$rootfs")
 [[ "$rootfs" != / ]] || { echo "Use an offline rootfs" >&2; exit 1; }
 mode=${4:-fresh}
+ota_binary=${5:-}
+storage_profile=${6:-rootfs}
+[[ "$storage_profile" == rootfs || "$storage_profile" == userdata ]] || exit 1
+[[ "$storage_profile" != userdata || "$mode" == fresh ]] || exit 1
 [[ "$mode" == fresh || "$mode" == preserve-state ]] || exit 1
 
 test -f "$rootfs/etc/passwd"
@@ -50,8 +54,47 @@ if [[ -L "$rootfs/etc/systemd/system/multi-user.target.wants/htool-web.service" 
 fi
 if [[ "$mode" == fresh ]]; then
   # The first-boot form is the only source of the initial root password.
-  usermod --root "$rootfs" --lock root
+  usermod --root "$rootfs" --password '!' root
+  rm -f -- "$rootfs/etc/shadow-"
   printf 'uninitialized\n' > "$rootfs/etc/htool/uninitialized"
   chmod 0600 "$rootfs/etc/htool/uninitialized"
 fi
-systemctl --root="$rootfs" enable avahi-daemon.service htool-account.socket htool-web.socket htool-redirect.socket htool-hardware.socket htool-maintenance.socket htool-maintenance.service htool-factory-reset.service htool-restore-recovery.service htoold.service htool-hardware.service
+if [[ "$storage_profile" == userdata ]]; then
+  identity=/userdata/.houzzkit-identity
+  for service in htool-account htoold ssh; do
+    install -d -m 0755 "$rootfs/etc/systemd/system/$service.service.d"
+    cat > "$rootfs/etc/systemd/system/$service.service.d/50-userdata-identity.conf" <<'EOF'
+[Unit]
+Requires=htool-userdata-identity.service
+After=htool-userdata-identity.service
+EOF
+  done
+  cat >> "$rootfs/etc/systemd/system/htool-account.service.d/50-userdata-identity.conf" <<EOF
+[Service]
+Environment=HTOOL_ACCOUNT_IDENTITY=$identity/accounts/setup.json
+ReadWritePaths=$identity/accounts
+EOF
+  cat >> "$rootfs/etc/systemd/system/htoold.service.d/50-userdata-identity.conf" <<EOF
+[Service]
+Environment=HTOOL_WEB_IDENTITY=$identity/web
+ReadWritePaths=$identity/web
+EOF
+  cat >> "$rootfs/etc/systemd/system/ssh.service.d/50-userdata-identity.conf" <<EOF
+[Service]
+ExecStartPre=
+ExecStartPre=/usr/bin/ssh-keygen -A -f $identity/ssh
+ExecStartPre=/usr/sbin/sshd -t
+EOF
+  install -d -m 0755 "$rootfs/etc/ssh/sshd_config.d"
+  for type in rsa ecdsa ed25519; do
+    printf 'HostKey %s/ssh/etc/ssh/ssh_host_%s_key\n' "$identity" "$type"
+  done > "$rootfs/etc/ssh/sshd_config.d/00-houzzkit-host-keys.conf"
+fi
+systemctl --root="$rootfs" enable avahi-daemon.service htool-account.socket htool-web.socket htool-redirect.socket htool-hardware.socket htool-maintenance.socket htool-maintenance.service htool-firmware-check.socket htool-factory-reset.service htool-restore-recovery.service htoold.service htool-hardware.service
+
+if [[ -n "$ota_binary" ]]; then
+  install -D -m 0755 "$ota_binary" "$rootfs/usr/local/bin/htool-ota"
+  install -D -m 0644 "$project/systemd/htool-ota-prune.timer" \
+    "$rootfs/usr/lib/systemd/system/htool-ota-prune.timer"
+  systemctl --root="$rootfs" enable htool-ota-prune.timer
+fi

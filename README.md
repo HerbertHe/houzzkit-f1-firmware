@@ -140,13 +140,15 @@ Ubuntu 和 Armbian 共用随系统常驻的 [htoold](htool) 工作台和首启�
 2. 没有 DHCP 时，可网线直连。将电脑的直连网口设为 `192.168.55.2/24`，网关留空，再打开 `https://192.168.55.1:443`。设备生成自签名 HTTPS 证书，在确认设备身份后处理浏览器提示。
 3. 在第一步为 `root` 设置管理员密码，第二步创建普通用户。完成页会给出 SSH 命令和工作台入口。用普通用户的密码登录，需要管理权限时执行 `su -` 并输入管理员密码。
 
+两种固件首次启动会生成各自的系统身份和 SSH 主机密钥。双网口均使用 DHCP，管理口保留直连地址。
+
 HTTP 80 会跳转到 HTTPS 443，密码仅通过 HTTPS 提交。网页服务监听各网口，首启无配对码，首个成功提交创建账号。设置完成前，请只连接可信网络。注册完成后会锁定，重启后继续保持。两种固件均禁止 `root` 直接通过 SSH 登录。 [首启排查与恢复](docs/htool-first-boot.md)
 
 初始化完成后，SSH 可以使用完成页提供的主机名或 IP。运行 `findmnt -no SOURCE,FSTYPE /` 可核对根分区位于 eMMC。Ubuntu 版本读 `/etc/os-release`；Armbian 的版本与板名读 `/etc/armbian-release`。Armbian 的 NVMe 数据迁移与 Compose 部署见 [适配方案](docs/armbian-adaptation.md)。
 
 ### htoold 工作台
 
-首页 `/` 根据设备状态进入 `/welcome` 或 `/login`。完成初始化后，用系统管理员 root 密码在网页登录。已登录时首页显示设备映射，侧栏提供启动检查和固件更新入口。设备映射页可在线绑定 Zigbee 协调器并复制 Compose 配置。启动检查页保留最近三次完整记录。固件更新页目前显示「敬请期待」。工作台包含「数据与存储」和「日志」页面。管理员可以下载和还原可移植备份、二次确认后清理还原旧副本或恢复出厂，以及查询、导出和清理受管日志。随后实现 SSD 管理与在线更新。 [分期方案](docs/firmware-update-rollback.md#分期路线)
+首页 `/` 根据设备状态进入 `/welcome` 或 `/login`。完成初始化后，用系统管理员 root 密码在网页登录。已登录时首页显示设备映射，侧栏提供启动检查和固件更新入口。设备映射页可在线绑定 Zigbee 协调器并复制 Compose 配置。启动检查页保留最近三次完整记录。固件更新页支持检查同发行版正式发布，显示当前固件、版本说明和 USB 刷机包下载入口。工作台包含「数据与存储」和「日志」页面。管理员可以下载和还原可移植备份、二次确认后清理还原旧副本或恢复出厂，以及查询、导出和清理受管日志。
 
 Ubuntu 和 Armbian 均预装 Docker 和 Compose v2，1Panel 由用户自行安装。开机时先恢复 Zigbee 设备映射，再启动 Docker。协调器缺失时，等待结束后 Docker 仍可启动。绑定、自启和 1Panel 编排方法见 [Docker 硬件直通指南](docs/docker-hardware-passthrough.md)。
 
@@ -156,6 +158,14 @@ Ubuntu 和 Armbian 均预装 Docker 和 Compose v2，1Panel 由用户自行安�
 
 工作台的陶土色配色、侧栏和卡片布局参考了 **7Dollar**。 [itsmaiGe/luci-theme-7dollar](https://github.com/itsmaiGe/luci-theme-7dollar)
 
+### 固件更新与 OTA
+
+当前 Ubuntu 和 Armbian 固件通过 USB 整包安装或升级。工作台会按本机发行版检查正式 Release，显示版本和 USB 下载链接。
+
+固定 GPT 配置会在全新 USB 安装时初始化独立的 eMMC `userdata`，并将首启状态、系统身份检查点、用户家目录、SSH/HTTPS 密钥及 Docker 和 containerd 数据放入该分区。该配置属于 OTA 基线，当前正式构建继续使用 USB 布局。
+
+工作台已支持具备 Recovery OTA 配置的设备进行空间预检、下载续传和暂存清理。清单来自固定 GitHub 仓库的正式 Release，分卷和镜像均做 SHA-256 校验。在线安装仍待接通独立 Recovery 与 U-Boot 启动控制，并实机验证正常升级与断电回滚。届时，旧固件需通过 USB 全新刷入首个支持 OTA 的版本。之后的 OTA 保留本机数据和凭据。 [固件更新与回滚方案](docs/firmware-update-rollback.md)
+
 ### GitHub Actions
 
 - **Ubuntu** 使用仓库中的 Ubuntu 24.04 ARM64 根文件树。**Armbian** 则由固定版本的官方 Build Framework 生成 Noble ARM64 Minimal 用户态，然后加入 F1 的固件文件、首启配置和相匹配的 BSP 内核模块。
@@ -164,7 +174,7 @@ Ubuntu 和 Armbian 均预装 Docker 和 Compose v2，1Panel 由用户自行安�
 - `main` 是正式发布分支。推送触发的固件构建成功后自动发布正式版，变更记录按提交到 `main` 的北京时间日期归档。同仓库 PR 发布预发行版，Fork PR 可下载 Actions 构建产物。两种固件分别按工作流启动时的北京时间编号，同仓库 PR 和正式版共用当日序号。重跑同一工作流沿用原编号，镜像内的 `/etc/houzzkit-firmware.json` 与 Release 中的版本记录一致。历史版本仍可按原名称下载。以 Armbian 为例，当天第一个是 `houzzkit-firmware-armbian-2026_11_26`，第二个加 `_1`。
 
 - 镜像版本记录包含 GitHub Actions 运行编号、实际打包的 BSP 内核版本、分区布局标识和分区模板的 SHA-256。当前布局标识为 `rockchip-gpt-single-rootfs-v1`。打包按镜像大小调整分区时，模板校验值仍标识构建输入。
-- Ubuntu 和 Armbian 可并行构建与发布正式版。请在 Releases 中按设备当前发行版下载。GitHub 的 Latest 仅用于仓库页面展示，标记更新失败只产生告警。标记按日期和数字序号选出，两种固件同一天同序号时优先 Armbian。后续工作台按设备发行版和签名清单选择具体版本及下载文件。
+- Ubuntu 和 Armbian 可并行构建与发布正式版。请在 Releases 中按设备当前发行版下载。GitHub 的 Latest 仅用于仓库页面展示，标记更新失败只产生告警。标记按日期和数字序号选出，两种固件同一天同序号时优先 Armbian。工作台按设备发行版选择具体版本及下载文件。
 
 ## APT 软件源
 

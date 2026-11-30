@@ -72,6 +72,61 @@
   }
 
   const here = window.location.pathname;
+  if (here === "/firmware") {
+    const candidate = byId("firmware-candidate");
+    const feedback = byId("ota-status");
+    const detail = byId("ota-detail");
+    const root = "/api/v1/firmware/ota";
+    let provisioned = false;
+    let busy = false;
+
+    function updateButtons() {
+      const hasVersion = Boolean(candidate.dataset.otaVersion);
+      for (const action of ["preflight", "stage", "discard"]) {
+        byId("ota-" + action).disabled = busy || !provisioned || (action !== "discard" && !hasVersion);
+      }
+    }
+
+    async function operate(action, passwordPrompt, done) {
+      const version = candidate.dataset.otaVersion;
+      if (busy || !provisioned || (action !== "discard" && !version)) return;
+      busy = true;
+      updateButtons();
+      try {
+        const password = passwordPrompt ? await authorize(passwordPrompt) : "";
+        if (passwordPrompt && !password) return;
+        detail.hidden = true;
+        feedback.textContent = action === "stage" ? "正在下载和校验固件，请保持页面打开。中断后可以续传。" : "正在处理…";
+        const endpoint = root + "/" + action + (action === "discard" ? "" : "?version=" + encodeURIComponent(version));
+        const result = await request(endpoint, {
+          method: "POST",
+          headers: password ? {"X-Htool-Password": encodeURIComponent(password)} : {},
+        });
+        feedback.textContent = done;
+        detail.textContent = result.detail || "";
+        detail.hidden = !detail.textContent;
+      } catch (error) {
+        feedback.textContent = error.message;
+      } finally {
+        busy = false;
+        updateButtons();
+      }
+    }
+
+    byId("ota-preflight").addEventListener("click", () =>
+      operate("preflight", "", "OTA 空间预检通过。"));
+    byId("ota-stage").addEventListener("click", () =>
+      operate("stage", "授权下载和暂存所选固件。", "固件已下载并通过校验。在线安装尚未开放。"));
+    byId("ota-discard").addEventListener("click", () =>
+      operate("discard", "确认清理已经下载的 OTA 固件分卷。", "OTA 暂存已清理。"));
+    candidate.addEventListener("firmware-candidate-changed", updateButtons);
+    request(root).then((result) => {
+      provisioned = result.provisioned;
+      feedback.textContent = provisioned ? "发布包含 OTA 包时，可检查空间并下载。" :
+        "当前固件尚未配置独立 Recovery OTA，可继续使用 USB 刷机。";
+      updateButtons();
+    }).catch((error) => { feedback.textContent = error.message; });
+  }
   if (here === "/storage") {
     let uploaded = "";
     let restoreConfirmation = "";

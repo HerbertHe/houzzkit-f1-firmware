@@ -49,12 +49,6 @@ jobs:
           go-version: '1.27.4'
           cache: false
 
-      - name: Test and cross-compile htoold
-        working-directory: htool
-        run: |
-          go test -race ./...
-          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/htoold-arm64" .
-
       - name: Build the ARM64 PAM helper
         run: |
           sudo apt-get update
@@ -74,6 +68,14 @@ jobs:
             python2 python3 python3-pip qemu-user-static rsync schroot texinfo time \
             u-boot-tools unzip uuid-dev xz-utils zlib1g-dev zstd
 
+      - name: Test and cross-compile htoold
+        working-directory: htool
+        run: |
+          zstd --version
+          go test -race ./...
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/htoold-arm64" .
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/htool-ota-arm64" ./cmd/htool-ota
+
       - name: Build and compress the flash image
         env:
           FLAVOR: ${{ inputs.flavor }}
@@ -87,6 +89,7 @@ jobs:
           path: |
             ${{ runner.temp }}/houzzkit-firmware.img.zst
             ${{ runner.temp }}/houzzkit-firmware.json
+            ${{ runner.temp }}/ota/
           overwrite: true
           if-no-files-found: error
           compression-level: 0

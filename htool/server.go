@@ -67,7 +67,7 @@ func redirectHTTPS(w http.ResponseWriter, r *http.Request) {
 	}
 	path := "/"
 	switch r.URL.Path {
-	case "/welcome", "/login", "/hardware/boot-checks", "/firmware":
+	case "/welcome", "/login", "/hardware/boot-checks", "/firmware", "/storage", "/logs":
 		path = r.URL.Path
 	}
 	http.Redirect(w, r, "https://"+host+path, http.StatusTemporaryRedirect)
@@ -130,6 +130,10 @@ func (h webHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid host", http.StatusBadRequest)
 		return
 	}
+	if route, ok := maintenanceRoutes[r.URL.Path]; ok {
+		h.maintain(w, r, host, route)
+		return
+	}
 	switch r.URL.Path {
 	case "/api/v1/setup", "/api/v1/login", "/api/v1/logout", "/api/v1/hardware/binding":
 		if !allowMethod(w, r, http.MethodPost) {
@@ -178,11 +182,11 @@ func (h webHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			h.hardware(w, r, operation)
 		}
-	case "/style.css", "/app.js", "/login.js", "/workspace.js", "/hardware.js":
+	case "/style.css", "/app.js", "/login.js", "/workspace.js", "/hardware.js", "/maintenance.js":
 		if allowMethod(w, r, http.MethodGet, http.MethodHead) {
 			http.ServeFileFS(w, r, assets, "web"+r.URL.Path)
 		}
-	case "/", "/welcome", "/login", "/hardware/boot-checks", "/firmware", "/api/v1/workbench":
+	case "/", "/welcome", "/login", "/hardware/boot-checks", "/firmware", "/storage", "/logs", "/api/v1/workbench":
 		if allowMethod(w, r, http.MethodGet, http.MethodHead) {
 			h.page(w, r)
 		}

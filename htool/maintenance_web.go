@@ -1,0 +1,99 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"strings"
+	"time"
+)
+
+type maintenanceRoute struct {
+	method   string
+	password bool
+	transfer bool
+}
+
+var maintenanceRoutes = map[string]maintenanceRoute{
+	"/api/v1/storage/reset-preview":   {method: "GET"},
+	"/api/v1/storage/reset":           {method: "POST", password: true},
+	"/api/v1/storage/inventory":       {method: "GET"},
+	"/api/v1/storage/tasks":           {method: "GET"},
+	"/api/v1/storage/export":          {method: "POST", password: true},
+	"/api/v1/storage/download":        {method: "GET", transfer: true},
+	"/api/v1/storage/upload":          {method: "POST", password: true, transfer: true},
+	"/api/v1/storage/plan":            {method: "GET", transfer: true},
+	"/api/v1/storage/restore":         {method: "POST", password: true},
+	"/api/v1/storage/cleanup-preview": {method: "GET"},
+	"/api/v1/storage/cleanup":         {method: "POST", password: true},
+	"/api/v1/storage/discard":         {method: "POST", password: true},
+	"/api/v1/logs":                    {method: "GET"},
+	"/api/v1/logs/export":             {method: "POST", password: true},
+	"/api/v1/logs/download":           {method: "GET", transfer: true},
+	"/api/v1/logs/clear-preview":      {method: "GET"},
+	"/api/v1/logs/clear":              {method: "POST", password: true},
+}
+
+var maintenanceProxy = httputil.ReverseProxy{
+	Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "unix", maintenanceSocket)
+		},
+		IdleConnTimeout: 15 * time.Second,
+	},
+	FlushInterval: -1,
+	Rewrite: func(p *httputil.ProxyRequest) {
+		p.Out.URL.Scheme = "http"
+		p.Out.URL.Host = "localhost"
+		p.Out.Host = "localhost"
+		p.Out.Header.Del("Cookie")
+		p.Out.Header.Del("X-Htool-Password")
+		p.Out.Header.Del("X-Htool-Owner")
+		p.Out.Header.Del("Authorization")
+		p.Out.Header.Set("X-Htool-Owner", fmt.Sprintf("%x", sha256.Sum256([]byte(sessionToken(p.In)))))
+	},
+	ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) { writeResult(w, unavailable()) },
+}
+
+func (h webHandler) maintain(w http.ResponseWriter, r *http.Request, host string, policy maintenanceRoute) {
+	if !allowMethod(w, r, policy.method) {
+		return
+	}
+	if !h.sessions.valid(r) {
+		writeResult(w, result{Code: 401, Error: "请以系统管理员身份登录。"})
+		return
+	}
+	if policy.method == "POST" {
+		origin, https := strings.CutPrefix(r.Header.Get("Origin"), "https://")
+		if !https || requestHost(r, origin) != host {
+			writeResult(w, result{Code: 403, Error: "无法确认请求来源。"})
+			return
+		}
+	}
+	if policy.password {
+		password, err := url.PathUnescape(r.Header.Get("X-Htool-Password"))
+		if err != nil || !validLoginPassword(password) {
+			writeResult(w, result{Code: 403, Error: "请重新验证管理员密码。"})
+			return
+		}
+		reply := h.authenticate(password)
+		if reply.State != "authenticated" || reply.Code != 0 {
+			if reply.Code == 401 {
+				reply.Code = 403
+			}
+			writeResult(w, reply)
+			return
+		}
+	}
+	if policy.transfer {
+		controller := http.NewResponseController(w)
+		deadline := time.Now().Add(2 * time.Hour)
+		_ = controller.SetReadDeadline(deadline)
+		_ = controller.SetWriteDeadline(deadline)
+	}
+	maintenanceProxy.ServeHTTP(w, r)
+}

@@ -1,0 +1,20 @@
+[Unit]
+Description=Apply confirmed Houzzkit factory reset
+DefaultDependencies=no
+After=local-fs.target systemd-remount-fs.service
+Before=htool-account.socket htool-hardware.service docker.service containerd.service ssh.service 1panel.service 1panel-core.service 1panel-agent.service
+ConditionPathExists=/var/lib/htool-maintenance/factory-reset.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/htoold apply-factory-reset
+StateDirectory=htool-maintenance
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=yes
+NoNewPrivileges=yes
+TimeoutStartSec=16min
+
+[Install]
+WantedBy=multi-user.target
+RequiredBy=htool-account.socket docker.service containerd.service

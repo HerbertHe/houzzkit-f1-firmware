@@ -1,0 +1,18 @@
+[Unit]
+Description=Recover interrupted Houzzkit data restore
+After=local-fs.target
+Before=docker.service
+ConditionPathExists=/var/lib/htool-maintenance/restore-transaction.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/htoold recover-restore
+StateDirectory=htool-maintenance
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
+RequiredBy=docker.service

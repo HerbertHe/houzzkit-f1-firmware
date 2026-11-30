@@ -7,7 +7,7 @@
 - 设备为 Houzzkit Force1，RK3568、4 GB 内存、板载 32 GB eMMC，支持可选 M.2 NVMe SSD。
 - 首版采用 Armbian Ubuntu 24.04 LTS ARM64 Minimal。eMMC 承载 bootloader、`/boot` 和 ext4 根文件系统 `/`。通过 Rockchip USB 协议直接写入 eMMC。TF 卡和 `armbian-install` 均无需参与刷写。
 - 无 SSD 时系统可独立启动，Docker 可使用 eMMC。启用可选迁移后，Docker 引擎数据、应用持久数据、数据库和容器日志均置于 SSD。
-- 默认运行 `multi-user.target`，保留 HDMI TTY、串口诊断、SSH、双以太网口和 Avahi。`eno1` 使用与 Ubuntu 相同的 DHCP 配置及静态直连地址 `192.168.55.1/24`，其他有线网口使用 DHCP。SSH 禁止 root 登录。管理口上的首启页面可通过 `https://houzzkit.local` 或管理口实际 IP 访问。镜像不安装桌面、显示管理器、Xorg 或 Wayland。
+- 默认运行 `multi-user.target`，保留 HDMI TTY、串口诊断、SSH、双以太网口和 Avahi。`eno1` 使用与 Ubuntu 相同的 DHCP 配置及静态直连地址 `192.168.55.1/24`，其他有线网口使用 DHCP。仅接 `eno1` 时可使用 DHCP 网关和 DNS，两个网口均有默认路由时优先使用其他有线网口。SSH 禁止 root 登录。管理口上的首启页面可通过 `https://houzzkit.local` 或管理口实际 IP 访问。镜像不安装桌面、显示管理器、Xorg 或 Wayland。
 - Home Assistant、Mosquitto 和 Zigbee2MQTT 可由用户通过 Compose v2 部署。Zigbee2MQTT 独占 Zigbee 协调器，Home Assistant 通过 MQTT 接入。1Panel 由用户按需安装，用于辅助管理。
 
 ## 2. 阶段一：建立 F1 板级构建配置
@@ -75,7 +75,7 @@ UUID=<SSD_EXT4_UUID> /mnt/ssd ext4 defaults,nofail,x-systemd.device-timeout=10s 
 2. 核对 SSD 型号、UUID、容量及现有文件。优先复用已有 ext4 数据盘。仅在确认选中空盘或已备份的数据盘后，初始化或格式化。通过挂载测试后再停服务。
 3. 停止 Compose 栈、Docker socket、Docker daemon 和相关 containerd 服务，确保 SQLite 等数据库停止写入。用保留属主、ACL、xattr 与硬链接的方式复制实际目录，例如离线树复制采用 `rsync -aHAX --numeric-ids`。分别处理 Docker 存储和应用 bind mount。
 4. 写入新路径和挂载依赖。保持 Docker 存储后端及版本一致，切换后核对镜像、卷、数据库和 Zigbee 配对记录。Compose bind mount 使用显式源路径，并避免自动创建不存在的宿主数据目录。
-5. SSD 写入前可通过旧配置恢复。切换后如果已有业务写入，先停服务，将最新数据迁回再切换。迁移成功并确认旧目录无服务引用后，用户可删除原盘副本。用户安装的 1Panel 继续连接原宿主 Docker socket，可启动迁移后的容器。工作台入口及清理规则见 [第一期 SSD 管理方案](ssd-management-phase-1.md#docker-数据迁移)。
+5. SSD 写入前可通过旧配置恢复。切换后如果已有业务写入，先停服务，将最新数据迁回再切换。迁移成功并确认旧目录无服务引用后，用户可删除原盘副本。用户安装的 1Panel 继续连接原宿主 Docker socket，可启动迁移后的容器。工作台入口及清理规则见 [第二期 SSD 管理方案](ssd-management.md#docker-数据迁移)。
 
 Docker `data-root` 只影响引擎自身的数据。使用 containerd image store 时，还要配置 containerd 的存储目录。 [Docker daemon 目录](https://docs.docker.com/engine/daemon/)
 

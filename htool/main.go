@@ -135,6 +135,7 @@ func runAccounts(listener net.Listener) error {
 		statePath: "/var/lib/htool-account/setup.json",
 		guardPath: "/etc/htool/initialized.json",
 		freshPath: "/etc/htool/uninitialized",
+		resetPath: filepath.Join(maintenanceDir, resetFile),
 	}
 	for {
 		conn, err := listener.Accept()
@@ -168,8 +169,26 @@ func runAccounts(listener net.Listener) error {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "apply-factory-reset" {
+		if err := applyFactoryReset(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "recover-restore" {
+		if err := recoverRestoreCLI(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "backup" {
+		if err := backupCLI(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) != 2 {
-		log.Fatal("usage: htoold web|redirect|account|hardware")
+		log.Fatal("usage: htoold web|redirect|account|hardware|maintenance|backup")
 	}
 	listener, err := activatedListener()
 	if err != nil {
@@ -192,8 +211,10 @@ func main() {
 		err = runAccounts(listener)
 	case "hardware":
 		err = runHardware(listener)
+	case "maintenance":
+		err = runMaintenance(listener)
 	default:
-		err = errors.New("usage: htoold web|redirect|account|hardware")
+		err = errors.New("usage: htoold web|redirect|account|hardware|maintenance|backup")
 	}
 	log.Fatal(err)
 }

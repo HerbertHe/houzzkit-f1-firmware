@@ -1,0 +1,17 @@
+[Unit]
+Description=Houzzkit backup, restore and log maintenance
+Requires=htool-maintenance.socket
+After=htool-maintenance.socket docker.service htool-restore-recovery.service htool-factory-reset.service
+
+[Service]
+Sockets=htool-maintenance.socket
+ExecStart=/usr/local/bin/htoold maintenance
+StateDirectory=htool-maintenance
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

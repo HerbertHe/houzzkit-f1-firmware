@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/style.css">
   <script src="/workspace.js" defer></script>
   <script src="/hardware.js" defer></script>
+  <script src="/maintenance.js" defer></script>
 </head>
 <body class="workbench">
   <aside class="sidebar">
@@ -15,6 +16,8 @@
     <nav aria-label="工作台">
       <a href="/">设备映射</a>
       <a href="/hardware/boot-checks">启动检查</a>
+      <a href="/storage">数据与存储</a>
+      <a href="/logs">日志</a>
       <a href="/firmware">固件更新</a>
     </nav>
   </aside>
@@ -67,6 +70,89 @@ devices:
           </footer>
         </article>
       </section>
+      <section data-route="/storage" hidden>
+        <h1>数据与存储</h1>
+        <article class="account">
+          <h2>备份</h2>
+          <label for="backup-profile">备份范围</label>
+          <select id="backup-profile"><option value="config">仅配置</option><option value="full">完整用户数据</option></select>
+          <p class="note">归档未加密，可能包含应用凭据。下载后请在电脑核验。</p>
+          <footer>
+            <button type="button" id="backup-preview">预览</button>
+            <button type="button" id="backup-download" class="primary">下载备份</button>
+          </footer>
+          <ul id="backup-items" aria-live="polite"></ul>
+        </article>
+        <article class="account">
+          <h2>还原</h2>
+          <label for="restore-file">本地备份归档</label>
+          <input id="restore-file" type="file" accept=".gz,.tar.gz,application/gzip">
+          <footer><button type="button" id="restore-upload">上传并核验</button></footer>
+          <progress id="restore-progress" hidden></progress>
+          <p class="note" id="restore-platform"></p>
+          <div id="restore-items"></div>
+          <p><label><input type="checkbox" id="restore-overwrite"> 替换所选的冲突目录并保留旧副本</label></p>
+          <footer><button type="button" id="restore-start" class="primary" disabled>执行还原</button></footer>
+        </article>
+        <article class="account">
+          <h2>恢复出厂</h2>
+          <p class="note">清除本机受管账号、配置与应用数据。请先在设备外核验备份。</p>
+          <footer><button type="button" id="reset-preview">查看清理范围</button></footer>
+          <div id="reset-details" hidden>
+            <h3>将清理的账号和路径</h3>
+            <ul id="reset-items"></ul>
+            <p class="note">当前固件和引导分区会保留。设备重启后重新进入首启设置。</p>
+            <p><label><input id="reset-backup" type="checkbox"> 已在电脑或外部介质核验备份</label></p>
+            <label for="reset-phrase">输入「恢复出厂」</label>
+            <input id="reset-phrase" type="text" autocomplete="off">
+            <footer><button type="button" id="reset-confirm">确认恢复出厂</button></footer>
+          </div>
+        </article>
+        <article class="account">
+          <h2>维护任务</h2>
+          <ul id="storage-tasks" aria-live="polite"></ul>
+        </article>
+      </section>
+      <section data-route="/logs" hidden>
+        <h1>日志</h1>
+        <article class="account">
+          <label for="log-source">来源</label>
+          <select id="log-source">
+            <option value="">所有日志</option><option value="system">系统服务</option><option value="apt">APT / dpkg</option>
+            <option value="managed">htool</option><option value="audit">操作记录</option><option value="boot">启动检查</option>
+          </select>
+          <label for="log-level">级别</label>
+          <select id="log-level"><option value="">全部</option><option value="info">信息</option><option value="warning">警告</option><option value="error">错误</option></select>
+          <label for="log-start">开始时间</label>
+          <input id="log-start" type="datetime-local">
+          <label for="log-end">结束时间</label>
+          <input id="log-end" type="datetime-local">
+          <label for="log-task">任务编号</label>
+          <input id="log-task" type="text">
+          <label for="log-boot">启动批次</label>
+          <input id="log-boot" type="text">
+          <footer>
+            <button type="button" id="log-refresh">查询</button>
+            <button type="button" id="log-export">备份日志</button>
+            <button type="button" id="log-clear">清除受管日志</button>
+          </footer>
+          <p id="log-status" class="note" role="status"></p>
+          <pre id="log-records"></pre>
+          <footer><button type="button" id="log-more" hidden>加载更多</button></footer>
+        </article>
+      </section>
+      <dialog id="maintenance-auth">
+        <article class="account">
+          <h2>验证管理员身份</h2>
+          <p id="maintenance-prompt"></p>
+          <label for="maintenance-password">管理员密码</label>
+          <input id="maintenance-password" type="password" autocomplete="current-password">
+          <footer>
+            <button type="button" id="maintenance-cancel">取消</button>
+            <button type="button" id="maintenance-confirm" class="primary">确认</button>
+          </footer>
+        </article>
+      </dialog>
       <section data-route="/firmware" hidden>
         <h1>固件更新</h1>
         <article class="account">

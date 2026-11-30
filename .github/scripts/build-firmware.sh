@@ -7,6 +7,7 @@ sdk="$PWD/houzzkit-f1-bsp-k6199"
 armbian_profile="$PWD/houzzkit-f1-rootfs-armbian"
 rootfs="$PWD/houzzkit-f1-rootfs-ubuntu"
 restore_script="$PWD/.github/scripts/restore-rootfs.py"
+rootfs_policy="$PWD/.github/scripts/rootfs-policy.py"
 defconfig=szzn_rk3568_jl-rzw-v1_ubuntu-lite-2404_defconfig
 ubuntu_defconfig=$defconfig
 rootfs_image="$sdk/rootfs/ubuntu-rootfs.img"
@@ -25,6 +26,10 @@ fail() {
 
 require_file() {
   [[ -f "$1" && -s "$1" ]] || fail "Firmware input is missing or empty: $1"
+}
+
+rootfs_partition() {
+  sed -nE 's/.*[, ](0x[[:xdigit:]]+)@(0x[[:xdigit:]]+)\(rootfs\).*/\1 \2/p' "$1"
 }
 
 prepare_pack_tools() (
@@ -48,6 +53,10 @@ prepare_pack_tools() (
 # Check this board's static inputs before changing rootfs permissions or compiling.
 require_file "$RUNNER_TEMP/htoold-arm64"
 require_file "$RUNNER_TEMP/htoold-pam-arm64"
+require_file "$rootfs_policy"
+require_file "$PWD/.github/scripts/configure-apt-sources.sh"
+require_file "$PWD/.github/scripts/houzzkit-containerd"
+require_file "$PWD/.github/scripts/houzzkit-system-check"
 
 for input in \
   "$chip/$defconfig" "$partition_template" "$chip/boot4recovery.its" \
@@ -60,6 +69,8 @@ for input in \
 done
 case "$flavor" in
   ubuntu)
+    require_file "$restore_script"
+    require_file "$PWD/.github/scripts/install-ubuntu-compose.sh"
     for input in "$rootfs/emptydirlist.txt" "$rootfs/permission.txt" "$rootfs/symlinks.txt" \
       "$rootfs/ubuntu-rootfs/usr/lib/systemd/systemd"; do
       require_file "$input"
@@ -72,12 +83,18 @@ case "$flavor" in
     for input in version.env config-houzzkit.conf prepare-rootfs.sh configure-rootfs.sh; do
       require_file "$armbian_profile/$input"
     done
+    for rule in 51-tty.rules 51-ttyusb.rules; do
+      require_file "$rootfs/ubuntu-rootfs/etc/udev/rules.d/$rule"
+    done
+    [[ -d "$rootfs/ubuntu-rootfs/usr/lib/firmware" ]] ||
+      fail "Missing Ubuntu firmware blobs needed by Armbian"
     docker info >/dev/null || fail "Armbian rootfs requires Docker on the Linux build runner"
     ;;
   *) fail "Unknown firmware variant: $flavor" ;;
 esac
 
-for tool in gcc python2 python3 dtc fakeroot hexdump zstd mke2fs e2fsck /usr/bin/time; do
+for tool in gcc python2 python3 jq dtc fakeroot hexdump zstd mke2fs e2fsck debugfs dumpe2fs \
+  setcap systemctl systemd-sysusers update-alternatives /usr/bin/time; do
   command -v "$tool" >/dev/null || fail "Host build tool is missing: $tool"
 done
 for header in openssl/ssl.h gmp.h mpc.h; do
@@ -86,6 +103,10 @@ done
 [[ -x "$toolchain" ]] || fail "Cross-compiler is not executable: $toolchain"
 "$toolchain" --version
 prepare_pack_tools
+
+root_partuuid=$(sed -n 's/^uuid:rootfs=//p' "$partition_template")
+[[ "$root_partuuid" =~ ^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$ ]] ||
+  fail "Invalid rootfs PARTUUID in the F1 partition table"
 
 if [[ "$flavor" == ubuntu ]]; then
   (cd "$rootfs" && sudo python3 "$restore_script")
@@ -103,9 +124,6 @@ else
   "$sdk/kernel/scripts/config" --file "$kernel_config" -e MEMCG -e SWAP -e ZRAM -e CRYPTO_LZ4 \
     -e DEVTMPFS -e DEVTMPFS_MOUNT
   rootfs_tree="$staging/rootfs"
-  root_partuuid=$(sed -n 's/^uuid:rootfs=//p' "$partition_template")
-  [[ "$root_partuuid" =~ ^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$ ]] ||
-    fail "Invalid rootfs PARTUUID in the F1 partition table"
   bash "$armbian_profile/prepare-rootfs.sh" "$rootfs_tree" "$rootfs/ubuntu-rootfs/usr/lib/firmware" "$root_partuuid"
 
 fi
@@ -126,9 +144,14 @@ if [[ "$flavor" == armbian ]]; then
   done
 fi
 
+printf 'firmware: flavor=%s stage=configure-apt\n' "$flavor"
 sudo bash "$PWD/.github/scripts/configure-apt-sources.sh" "$rootfs_tree" "$flavor"
 if [[ "$flavor" == ubuntu ]]; then
   sudo unshare --mount --propagation private bash "$PWD/.github/scripts/install-ubuntu-compose.sh" "$rootfs_tree"
+  # Netplan uses networkd. Keep the snapshot's wait-online policy, while
+  # ensuring the configured renderer and its resolver start on the device.
+  sudo systemctl --root="$rootfs_tree" add-wants multi-user.target systemd-networkd.service
+  sudo systemctl --root="$rootfs_tree" enable systemd-resolved.service
 fi
 
 # Pin the same firewall tools in both images after package installation.
@@ -174,17 +197,34 @@ sudo bash "$PWD/htool/install-rootfs.sh" "$rootfs_tree" \
   "$RUNNER_TEMP/htoold-arm64" "$RUNNER_TEMP/htoold-pam-arm64"
 
 # Install the containerd storage selection before sealing either rootfs.
+for executable in docker containerd findmnt getfacl python3; do
+  [[ -x "$rootfs_tree/usr/bin/$executable" ]] ||
+    fail "Missing container runtime executable in $flavor rootfs: /usr/bin/$executable"
+done
 sudo install -D -m 0755 "$PWD/.github/scripts/houzzkit-containerd" \
   "$rootfs_tree/usr/local/libexec/houzzkit-containerd"
 sudo install -D -m 0644 "$PWD/htool/systemd/containerd.service.d/10-houzzkit-storage.conf" \
   "$rootfs_tree/usr/lib/systemd/system/containerd.service.d/10-houzzkit-storage.conf"
+sudo install -D -m 0755 "$PWD/.github/scripts/houzzkit-system-check" \
+  "$rootfs_tree/usr/local/sbin/houzzkit-system-check"
+sudo python3 "$rootfs_policy" "$rootfs_tree" "$flavor"
 
 # Size from allocated blocks, with space for the ext4 journal and inode tables.
 read -r used_mib _ < <(sudo du -sm "$rootfs_tree")
-sudo mke2fs -q -t ext4 -F -m 0 -d "$rootfs_tree" \
-  "$rootfs_image" "$((used_mib + used_mib / 5 + 256))M"
+rootfs_mib=$((used_mib + used_mib / 5 + 256))
+read -r rootfs_sectors rootfs_start <<< "$(rootfs_partition "$partition_template")"
+[[ "$rootfs_sectors" =~ ^0x[0-9a-fA-F]+$ && "$rootfs_start" =~ ^0x[0-9a-fA-F]+$ ]] ||
+  fail "Cannot determine rootfs partition size and start from $partition_template"
+((rootfs_mib * 2048 <= rootfs_sectors)) ||
+  fail "$flavor rootfs image needs ${rootfs_mib} MiB, partition allows $((rootfs_sectors / 2048)) MiB"
+printf 'firmware: flavor=%s stage=pack-rootfs source_mib=%s image_mib=%s partition_mib=%s\n' \
+  "$flavor" "$used_mib" "$rootfs_mib" "$((rootfs_sectors / 2048))"
+sudo mke2fs -q -t ext4 -F -m 0 -d "$rootfs_tree" "$rootfs_image" "${rootfs_mib}M"
 sudo chown "$(id -u):$(id -g)" "$rootfs_image"
 e2fsck -fn "$rootfs_image"
+sudo python3 "$rootfs_policy" "$rootfs_tree" "$flavor" --verify-image "$rootfs_image"
+LC_ALL=C dumpe2fs -h "$rootfs_image" |
+  awk '/^(Block size|Block count|Free blocks|Inode count|Free inodes):/ {print}'
 
 (
   cd "$sdk"
@@ -193,15 +233,36 @@ e2fsck -fn "$rootfs_image"
   [[ "$(cat kernel/include/config/kernel.release)" == "$kernel_release" ]] ||
     fail "Packaged kernel release differs from the prebuilt boot target"
 
-  # Both firmware variants use the shared Docker firewall configuration.
-  for feature in IPV6 NETFILTER NF_CONNTRACK NF_NAT NETFILTER_XTABLES \
+  # Check the Docker bridge and firewall features in the final kernel.
+  for feature in BRIDGE BRIDGE_NETFILTER VETH NET_NS IPV6 NETFILTER NF_CONNTRACK NF_NAT NETFILTER_XTABLES \
     NF_TABLES NF_TABLES_INET NF_TABLES_IPV4 NF_TABLES_IPV6 \
     NFT_COMPAT NFT_CT NFT_NAT NFT_MASQ NFT_REDIR NFT_REJECT; do
     grep -qx "CONFIG_${feature}=y" kernel/.config \
       || fail "Missing $flavor kernel feature for Docker networking: $feature"
   done
 
-  manifest=output/update/Image/package-file
+  pack_dir=output/update/Image
+  [[ "$pack_dir/rootfs.img" -ef "$rootfs_image" ]] ||
+    fail "Rockchip packaging selected a rootfs other than the verified $flavor ext4 image"
+
+  # The BSP recalculates rootfs and userdata boundaries during update.img packing.
+  packed_parameter="$pack_dir/parameter.txt"
+  require_file "$packed_parameter"
+  read -r packed_sectors packed_start <<< "$(rootfs_partition "$packed_parameter")"
+  userdata_start=$(sed -nE 's/.*,-@(0x[[:xdigit:]]+)\(userdata:grow\).*/\1/p' "$packed_parameter")
+  [[ "$packed_sectors" =~ ^0x[0-9a-fA-F]+$ && "$packed_start" =~ ^0x[0-9a-fA-F]+$ &&
+     "$userdata_start" =~ ^0x[0-9a-fA-F]+$ ]] ||
+    fail "Cannot parse the packed rootfs and userdata partition boundaries"
+  packed_uuid=$(sed -n 's/^uuid:rootfs=//p' "$packed_parameter")
+  image_bytes=$(stat -c %s "$rootfs_image")
+  [[ "${packed_uuid,,}" == "${root_partuuid,,}" ]] &&
+    ((packed_start == rootfs_start && packed_sectors * 512 >= image_bytes &&
+      packed_start + packed_sectors <= userdata_start)) ||
+    fail "Packed partition table changed the rootfs identity, truncates the image, or has an incorrect userdata boundary"
+  printf 'firmware: flavor=%s stage=verify-pack rootfs_start=%s rootfs_sectors=%s userdata_start=%s\n' \
+    "$flavor" "$packed_start" "$packed_sectors" "$userdata_start"
+
+  manifest="$pack_dir/package-file"
   require_file "$manifest"
   for input in MiniLoaderAll.bin parameter.txt uboot.img boot.img recovery.img misc.img rootfs.img; do
     require_file "output/firmware/$input"

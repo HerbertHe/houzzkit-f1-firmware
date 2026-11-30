@@ -1,0 +1,669 @@
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/portable"
+)
+
+const maintenanceDir = "/var/lib/htool-maintenance"
+const maintenanceSocket = "/run/htool-maintenance.sock"
+
+var opaqueID = regexp.MustCompile("^[a-f0-9]{32}$")
+var volumeName = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,254}$")
+
+type backupSource struct {
+	portable.Item
+	path    string
+	payload []byte
+	warn    string
+}
+
+type backupAccount struct {
+	Name     string
+	UID, GID int
+	Home     string
+}
+
+type dockerVolume struct {
+	Name, Driver, Mountpoint string
+	Options                  map[string]string
+	Labels                   map[string]string
+}
+
+func randomID() (string, error) {
+	var b [16]byte
+	_, err := rand.Read(b[:])
+	return hex.EncodeToString(b[:]), err
+}
+
+func dataID(kind, name string) string {
+	digest := sha256.Sum256([]byte(kind + "\x00" + name))
+	return kind + "-" + hex.EncodeToString(digest[:10])
+}
+
+func rooted(path string) bool {
+	return filepath.IsAbs(path) && filepath.Clean(path) == path && path != "/"
+}
+
+func infoFile(path string) map[string]string {
+	data, _ := os.ReadFile(path)
+	values := make(map[string]string)
+	for _, line := range strings.Split(string(data), "\n") {
+		key, value, ok := strings.Cut(line, "=")
+		if ok {
+			values[key] = strings.Trim(value, "\"'")
+		}
+	}
+	return values
+}
+
+func sourcePlatform() string {
+	if _, err := os.Stat("/etc/armbian-release"); err == nil {
+		return "armbian:" + infoFile("/etc/os-release")["VERSION_ID"]
+	}
+	release := infoFile("/etc/os-release")
+	return release["ID"] + ":" + release["VERSION_ID"]
+}
+
+func backupDeviceIdentity() string {
+	for _, path := range []string{"/sys/firmware/devicetree/base/serial-number", "/sys/devices/soc0/serial_number"} {
+		data, err := os.ReadFile(path)
+		serial := strings.Trim(string(data), "\x00\r\n ")
+		if err == nil && serial != "" && strings.Trim(serial, "0") != "" {
+			return fmt.Sprintf("%x", sha256.Sum256([]byte(serial)))
+		}
+	}
+	return ""
+}
+
+func backupAccounts() ([]backupAccount, error) {
+	data, err := os.ReadFile("/etc/passwd")
+	if err != nil {
+		return nil, err
+	}
+	var accounts []backupAccount
+	for _, line := range strings.Split(string(data), "\n") {
+		f := strings.Split(line, ":")
+		if len(f) != 7 || !usernamePattern.MatchString(f[0]) {
+			continue
+		}
+		uid, _ := strconv.Atoi(f[2])
+		gid, _ := strconv.Atoi(f[3])
+		if uid >= 1000 && uid < 60000 && gid > 0 && f[5] == "/home/"+f[0] {
+			accounts = append(accounts, backupAccount{f[0], uid, gid, f[5]})
+		}
+	}
+	return accounts, nil
+}
+
+func docker(ctx context.Context, arguments ...string) ([]byte, error) {
+	return exec.CommandContext(ctx, "/usr/bin/docker", append([]string{"-H", "unix:///run/docker.sock"}, arguments...)...).Output()
+}
+
+func localVolumes(ctx context.Context) ([]dockerVolume, error) {
+	output, err := docker(ctx, "volume", "ls", "-q")
+	if err != nil {
+		return nil, err
+	}
+	var all []dockerVolume
+	names := strings.Fields(string(output))
+	for start := 0; start < len(names); start += 64 {
+		end := min(start+64, len(names))
+		output, err := docker(ctx, append([]string{"volume", "inspect"}, names[start:end]...)...)
+		if err != nil {
+			return nil, err
+		}
+		var batch []dockerVolume
+		if err := json.Unmarshal(output, &batch); err != nil {
+			return nil, err
+		}
+		all = append(all, batch...)
+	}
+	return all, nil
+}
+
+func pathSource(kind, name, path string) backupSource {
+	s := backupSource{Item: portable.Item{ID: dataID(kind, name), Kind: kind, Name: name, Source: path, Status: "ready"}, path: path}
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		s.Status, s.Note = "skipped", "源路径不存在"
+	} else if err != nil || !info.IsDir() || !realDirectory(path) {
+		s.Status, s.Note = "unavailable", "源路径不可读或包含符号链接"
+	}
+	return s
+}
+
+func realDirectory(path string) bool {
+	if !rooted(path) {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil || resolved != path {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+func payloadSource(kind, name string, payload []byte) backupSource {
+	return backupSource{Item: portable.Item{ID: dataID(kind, name), Kind: kind, Name: name, Status: "ready"}, payload: payload}
+}
+
+func backupInventory(ctx context.Context, profile string) (portable.Manifest, []backupSource, error) {
+	if profile != "config" && profile != "full" {
+		return portable.Manifest{}, nil, errors.New("invalid backup profile")
+	}
+	var fw struct{ Version string }
+	if data, err := os.ReadFile("/etc/houzzkit-firmware.json"); err == nil {
+		_ = json.Unmarshal(data, &fw)
+	}
+	m := portable.Manifest{Version: portable.Version, Created: time.Now().UTC(), Kind: "backup", Profile: profile,
+		Distribution: sourcePlatform(), Architecture: runtime.GOARCH, Firmware: fw.Version, Device: backupDeviceIdentity(), Sensitive: true}
+	sources := []backupSource{
+		pathSource("zigbee", "设备映射", "/etc/htoold"),
+		pathSource("panel-config", "1Panel 配置", "/opt/1panel/conf"),
+		pathSource("panel-db", "1Panel 数据库备份", "/opt/1panel/db"),
+		pathSource("panel-compose", "1Panel 编排", "/opt/1panel/docker/compose"),
+		pathSource("local-debs", "本机 APT 安装包", "/var/cache/apt/archives"),
+		pathSource("software-files", "管理员预选的离线安装包", "/var/lib/htool-export/software"),
+	}
+	packages, err := exec.CommandContext(ctx, "/usr/bin/apt-mark", "showmanual").Output()
+	packageItem := payloadSource("packages", "手动安装软件清单", packages)
+	if err != nil {
+		packageItem.Status, packageItem.Note = "unavailable", "无法读取 APT 清单"
+	}
+	sources = append(sources, packageItem)
+	mounts, err := readResetMounts(ctx)
+	if err != nil {
+		return m, nil, err
+	}
+	dockerReady := false
+	if profile == "full" {
+		accounts, err := backupAccounts()
+		if err != nil {
+			return m, nil, err
+		}
+		for _, account := range accounts {
+			s := pathSource("home", account.Name, account.Home)
+			s.UID, s.GID = account.UID, account.GID
+			if s.Status == "skipped" {
+				s.Status = "unavailable"
+			}
+			sources = append(sources, s)
+		}
+		sources = append(sources, pathSource("srv", "/srv 中的业务文件", "/srv"), pathSource("panel-apps", "1Panel 应用数据", "/opt/1panel/apps"), pathSource("image-files", "管理员预选的 Docker 镜像归档", "/var/lib/htool-export/images"))
+		volumes, err := localVolumes(ctx)
+		if err != nil {
+			item := payloadSource("docker", "Docker 卷清单", nil)
+			item.Status, item.Note = "unavailable", "Docker 无法连接。未采集容器数据"
+			sources = append(sources, item)
+		} else {
+			dockerReady = true
+			for _, volume := range volumes {
+				s := pathSource("volume", volume.Name, volume.Mountpoint)
+				if volume.Driver != "local" || len(volume.Options) != 0 || !volumeName.MatchString(volume.Name) {
+					s.Status, s.Note = "unavailable", "远程卷或带挂载选项的卷需要应用自己的导出"
+				} else if s.Status == "skipped" {
+					s.Status = "unavailable"
+				}
+				sources = append(sources, s)
+			}
+			images, err := docker(ctx, "image", "ls", "--format", "{{.Repository}}:{{.Tag}} {{.ID}}")
+			item := payloadSource("images", "Docker 镜像清单", images)
+			item.Note = "自建镜像需另行使用 docker save 导出。容器可写层不在归档内。"
+			if err != nil {
+				item.Status = "unavailable"
+			}
+			sources = append(sources, item)
+		}
+	}
+	for i := range sources {
+		source := &sources[i]
+		if source.Status == "ready" && source.path != "" {
+			if err := maintenancePathMount(source.path, mounts); err != nil {
+				source.Status, source.Note = "unavailable", err.Error()
+			}
+		}
+	}
+	if dockerReady {
+		sources = append(sources, dockerBackupGaps(ctx, sources)...)
+	}
+	for _, s := range sources {
+		m.Items = append(m.Items, s.Item)
+	}
+	return m, sources, nil
+}
+
+// Record user data outside the supported trees so a valid archive is not
+// mistaken for a complete copy of a container with arbitrary bind mounts.
+func dockerBackupGaps(ctx context.Context, sources []backupSource) []backupSource {
+	list, err := docker(ctx, "ps", "-aq")
+	if err != nil {
+		item := payloadSource("docker-binds", "Docker 挂载盘点", nil)
+		item.Status, item.Note = "unavailable", "无法盘点容器绑定目录"
+		return []backupSource{item}
+	}
+	var missing []backupSource
+	seen := make(map[string]bool)
+	inspect := func(format string, ids []string) ([]byte, error) {
+		return docker(ctx, append([]string{"inspect", "--format", format}, ids...)...)
+	}
+	check := func(name, kind string) {
+		if !rooted(name) || seen[name] {
+			return
+		}
+		seen[name] = true
+		if name == "/etc/localtime" || name == "/etc/timezone" || name == "/run/docker.sock" ||
+			name == "/var/run/docker.sock" || strings.HasPrefix(name, "/dev/") ||
+			strings.HasPrefix(name, "/proc/") || strings.HasPrefix(name, "/sys/") {
+			return
+		}
+		for _, item := range sources {
+			if item.Status == "ready" && item.path != "" && (name == item.path || strings.HasPrefix(name, item.path+"/")) {
+				return
+			}
+		}
+		item := payloadSource(kind, name, nil)
+		item.Status, item.Note = "unavailable", "该宿主路径未纳入自动归档，请单独导出"
+		missing = append(missing, item)
+	}
+	ids := strings.Fields(string(list))
+	for start := 0; start < len(ids); start += 64 {
+		batch := ids[start:min(start+64, len(ids))]
+		mounts, mountErr := inspect("{{json .Mounts}}", batch)
+		projects, projectErr := inspect("{{json (index .Config.Labels \"com.docker.compose.project.config_files\")}}", batch)
+		if mountErr != nil || projectErr != nil {
+			item := payloadSource("docker-binds", "Docker 挂载盘点", nil)
+			item.Status, item.Note = "unavailable", "部分容器信息无法读取"
+			return append(missing, item)
+		}
+		for _, line := range strings.Split(string(mounts), "\n") {
+			var inspected []struct{ Type, Source string }
+			if json.Unmarshal([]byte(line), &inspected) != nil {
+				continue
+			}
+			for _, mount := range inspected {
+				if mount.Type == "bind" {
+					check(mount.Source, "docker-binds")
+				}
+			}
+		}
+		for _, line := range strings.Split(string(projects), "\n") {
+			var names string
+			if json.Unmarshal([]byte(line), &names) != nil {
+				continue
+			}
+			for _, name := range strings.Split(names, ",") {
+				check(strings.TrimSpace(name), "docker-projects")
+			}
+		}
+	}
+	return missing
+}
+
+func readDirectoryMetadata(path string) (*portable.DirectoryMetadata, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() || !realDirectory(path) {
+		return nil, errors.New("备份路径已变化")
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil, errors.New("无法读取备份目录属主")
+	}
+	acl, err := readBackupACL(path)
+	if err != nil {
+		return nil, err
+	}
+	mode := int64(info.Mode().Perm())
+	if info.Mode()&os.ModeSetgid != 0 {
+		mode |= 02000
+	}
+	if info.Mode()&os.ModeSticky != 0 {
+		mode |= 01000
+	}
+	return &portable.DirectoryMetadata{UID: int(stat.Uid), GID: int(stat.Gid), Mode: mode, ModTime: info.ModTime(), ACL: acl}, nil
+}
+
+func copySource(ctx context.Context, archive *portable.Writer, source backupSource) error {
+	if source.path == "" {
+		return archive.Add(&tar.Header{Name: "data/" + source.ID + "/data.txt", Typeflag: tar.TypeReg, Mode: 0600,
+			Size: int64(len(source.payload)), ModTime: time.Unix(0, 0)}, bytes.NewReader(source.payload))
+	}
+	if !realDirectory(source.path) {
+		return errors.New("backup source changed")
+	}
+	root, err := os.OpenRoot(source.path)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	links := make(map[[2]uint64]string)
+	return fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if name == "." {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		link := ""
+		if info.Mode()&os.ModeSymlink != 0 {
+			link, err = os.Readlink(filepath.Join(source.path, name))
+			if err != nil {
+				return err
+			}
+			target := filepath.Clean(filepath.Join(filepath.Dir(name), link))
+			if filepath.IsAbs(link) || target == ".." || strings.HasPrefix(target, "../") {
+				archive.Warn(source.ID, "已跳过指向本数据目录之外的符号链接或特殊文件")
+				return nil
+			}
+		}
+		if !info.IsDir() && !info.Mode().IsRegular() && link == "" {
+			archive.Warn(source.ID, "已跳过指向本数据目录之外的符号链接或特殊文件")
+			return nil
+		}
+		header, err := tar.FileInfoHeader(info, link)
+		if err != nil {
+			return err
+		}
+		header.Name = "data/" + source.ID + "/" + name
+		header.Mode &= 0777
+		header.ModTime = header.ModTime.Truncate(time.Second)
+		if stat, ok := info.Sys().(*syscall.Stat_t); ok && stat.Nlink > 1 && info.Mode().IsRegular() {
+			key := [2]uint64{uint64(stat.Dev), uint64(stat.Ino)}
+			if first := links[key]; first != "" {
+				header.Typeflag, header.Linkname, header.Size = tar.TypeLink, first, 0
+				return archive.Add(header, nil)
+			}
+			links[key] = header.Name
+		}
+		if header.Typeflag == tar.TypeReg || header.Typeflag == tar.TypeDir {
+			header.Xattrs, err = readBackupACL(filepath.Join(source.path, name))
+			if err != nil {
+				return err
+			}
+		}
+		if header.Typeflag != tar.TypeReg {
+			return archive.Add(header, nil)
+		}
+		f, err := root.Open(name)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		current, err := f.Stat()
+		if err != nil || !os.SameFile(info, current) || info.Size() != current.Size() {
+			return fmt.Errorf("source changed during backup: %s", name)
+		}
+		return archive.Add(header, f)
+	})
+}
+
+type runningContainer struct {
+	ID         string
+	HostConfig struct{ AutoRemove bool }
+	Mounts     []struct{ Source string }
+}
+
+func containersToStop(containers []runningContainer, sources []backupSource) ([]string, error) {
+	var ids []string
+	for _, container := range containers {
+		related := false
+		for _, mount := range container.Mounts {
+			if !filepath.IsAbs(mount.Source) {
+				continue
+			}
+			mountPath := filepath.Clean(mount.Source)
+			if resolved, err := filepath.EvalSymlinks(mountPath); err == nil {
+				mountPath = resolved
+			}
+			for _, source := range sources {
+				if source.Status == "ready" && source.path != "" &&
+					(mountedUnder(source.path, mountPath) || mountedUnder(mountPath, source.path)) {
+					related = true
+					break
+				}
+			}
+			if related {
+				break
+			}
+		}
+		if related {
+			if container.HostConfig.AutoRemove {
+				return nil, fmt.Errorf("容器 %.12s 使用本次维护的数据且会在停止后删除，请先正常结束该任务", container.ID)
+			}
+			ids = append(ids, container.ID)
+		}
+	}
+	return ids, nil
+}
+
+func pauseApplications(ctx context.Context, stateDir string, sources []backupSource) (func() error, error) {
+	if err := resumeApplications(stateDir); err != nil {
+		return nil, fmt.Errorf("上次维护暂停的应用尚未全部恢复：%w", err)
+	}
+	checkDocker, pausePanel := false, false
+	for _, source := range sources {
+		if source.Status != "ready" || source.path == "" {
+			continue
+		}
+		checkDocker = true
+		switch source.Kind {
+		case "panel-apps", "panel-config", "panel-compose", "panel-db":
+			pausePanel = true
+		}
+	}
+
+	state := pausedRuntime{}
+	if checkDocker {
+		if _, err := os.Stat("/run/docker.sock"); err == nil {
+			list, err := docker(ctx, "ps", "-q", "--no-trunc")
+			if err != nil {
+				return nil, fmt.Errorf("无法确认运行中的容器：%w", err)
+			}
+			ids := strings.Fields(string(list))
+			for start := 0; start < len(ids); start += 64 {
+				data, err := docker(ctx, append([]string{"inspect", "--type", "container"}, ids[start:min(start+64, len(ids))]...)...)
+				if err != nil {
+					return nil, fmt.Errorf("无法核对容器挂载和停止策略：%w", err)
+				}
+				var containers []runningContainer
+				if err := json.Unmarshal(data, &containers); err != nil {
+					return nil, err
+				}
+				stop, err := containersToStop(containers, sources)
+				if err != nil {
+					return nil, err
+				}
+				state.Containers = append(state.Containers, stop...)
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	if pausePanel {
+		output, err := exec.CommandContext(ctx, "/usr/bin/systemctl", "list-units", "--type=service", "--state=running",
+			"--plain", "--no-legend", "1panel*.service").Output()
+		if err != nil {
+			return nil, fmt.Errorf("无法确认运行中的 1Panel 服务：%w", err)
+		}
+		for _, line := range strings.Split(string(output), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) > 0 && strings.HasPrefix(fields[0], "1panel") && strings.HasSuffix(fields[0], ".service") {
+				state.Units = append(state.Units, fields[0])
+			}
+		}
+	}
+
+	if len(state.Containers)+len(state.Units) == 0 {
+		return func() error { return nil }, nil
+	}
+	data, err := json.Marshal(state)
+	if err != nil {
+		return nil, err
+	}
+	if err := atomicWrite(filepath.Join(stateDir, "paused-runtime.json"), data); err != nil {
+		return nil, err
+	}
+	resume := func() error { return resumeApplications(stateDir) }
+	for _, unit := range state.Units {
+		if err := exec.CommandContext(ctx, "/usr/bin/systemctl", "stop", unit).Run(); err != nil {
+			return nil, errors.Join(fmt.Errorf("cannot stop %s", unit), resume())
+		}
+	}
+	for _, id := range state.Containers {
+		if _, err := docker(ctx, "stop", id); err != nil {
+			return nil, errors.Join(fmt.Errorf("cannot stop container %s", id), resume())
+		}
+	}
+	return resume, nil
+}
+
+type pausedRuntime struct {
+	Units, Containers []string
+}
+
+func resumeApplications(stateDir string) error {
+	file := filepath.Join(stateDir, "paused-runtime.json")
+	data, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var state pausedRuntime
+	if err := json.Unmarshal(data, &state); err != nil {
+		return err
+	}
+	remaining := pausedRuntime{}
+	var result error
+	var knownContainers []string
+	if len(state.Containers) > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		list, err := docker(ctx, "ps", "-aq", "--no-trunc")
+		cancel()
+		if err == nil {
+			knownContainers = append([]string{}, strings.Fields(string(list))...)
+		}
+	}
+	for _, id := range state.Containers {
+		if knownContainers != nil && !containerListed(knownContainers, id) {
+			fmt.Fprintf(os.Stderr, "maintenance: skip removed container %s\n", id)
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		_, err := docker(ctx, "start", id)
+		cancel()
+		if err != nil {
+			remaining.Containers = append(remaining.Containers, id)
+			result = errors.Join(result, fmt.Errorf("failed to restart container %s", id))
+		}
+	}
+	for _, unit := range state.Units {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		err := exec.CommandContext(ctx, "/usr/bin/systemctl", "start", unit).Run()
+		if err != nil {
+			state, _ := exec.CommandContext(ctx, "/usr/bin/systemctl", "show", "-p", "LoadState", "--value", unit).Output()
+			if strings.TrimSpace(string(state)) == "not-found" {
+				fmt.Fprintf(os.Stderr, "maintenance: skip removed service %s\n", unit)
+				err = nil
+			}
+		}
+		cancel()
+		if err != nil {
+			remaining.Units = append(remaining.Units, unit)
+			result = errors.Join(result, fmt.Errorf("failed to restart %s", unit))
+		}
+	}
+	if len(remaining.Containers)+len(remaining.Units) > 0 {
+		data, err := json.Marshal(remaining)
+		if err != nil {
+			return errors.Join(result, err)
+		}
+		return errors.Join(result, atomicWrite(file, data))
+	}
+	if err := os.Remove(file); err != nil {
+		return err
+	}
+	return syncDirectory(stateDir)
+}
+
+func containerListed(ids []string, id string) bool {
+	for _, candidate := range ids {
+		if id != "" && strings.HasPrefix(candidate, id) {
+			return true
+		}
+	}
+	return false
+}
+
+func writeBackup(ctx context.Context, stateDir string, dst io.Writer, m portable.Manifest, sources []backupSource) (partial bool, archiveErr, resumeErr error) {
+	if m.Kind == "backup" {
+		resume, err := pauseApplications(ctx, stateDir, sources)
+		if err != nil {
+			return false, err, nil
+		}
+		defer func() { resumeErr = resume() }()
+		mounts, err := readResetMounts(ctx)
+		if err != nil {
+			return false, err, nil
+		}
+		for i, source := range sources {
+			if source.Status == "ready" && source.path != "" {
+				if err := maintenancePathMount(source.path, mounts); err != nil {
+					return false, fmt.Errorf("%s: %w", source.Name, err), nil
+				}
+				metadata, err := readDirectoryMetadata(source.path)
+				if err != nil {
+					return false, fmt.Errorf("%s: %w", source.Name, err), nil
+				}
+				m.Items[i].Root = metadata
+			}
+		}
+	}
+	writer, err := portable.NewWriter(dst, m)
+	if err != nil {
+		return false, err, nil
+	}
+	for _, source := range sources {
+		if source.Status == "ready" {
+			if source.warn != "" {
+				writer.Warn(source.ID, source.warn)
+			}
+			if err := copySource(ctx, writer, source); err != nil {
+				return false, fmt.Errorf("%s: %w", source.Kind, err), nil
+			}
+		}
+	}
+	return writer.HasIssues(), writer.Close(), nil
+}

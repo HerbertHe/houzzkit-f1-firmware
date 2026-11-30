@@ -1,0 +1,45 @@
+name: Build standalone htool backup tools
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'htool/**'
+      - '.github/workflows/htool-tools.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tools:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Build device and computer tools
+        working-directory: htool
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/htool-tools"
+          export CGO_ENABLED=0
+          output="$RUNNER_TEMP/htool-tools"
+          GOOS=linux GOARCH=arm64 go build -trimpath -o "$output/htoold-linux-arm64" .
+          for target in windows/amd64 windows/arm64 darwin/amd64 darwin/arm64; do
+            os=${target%/*}
+            arch=${target#*/}
+            suffix=
+            if [[ "$os" == windows ]]; then suffix=.exe; fi
+            GOOS="$os" GOARCH="$arch" go build -trimpath -o "$output/htool-archive-$os-$arch$suffix" ./cmd/htool-archive
+          done
+          (cd "$output" && sha256sum htool* > SHA256SUMS)
+      - uses: actions/upload-artifact@v6
+        with:
+          name: htool-backup-tools
+          path: ${{ runner.temp }}/htool-tools/
+          if-no-files-found: error

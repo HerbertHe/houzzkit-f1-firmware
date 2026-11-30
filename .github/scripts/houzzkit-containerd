@@ -6,27 +6,211 @@ fail() {
     exit 1
 }
 
+storage_error() {
+    path=$1
+    shift
+    printf 'houzzkit-containerd: stage=storage path=%s: %s\n' "$path" "$*" >&2
+    df -Pk -- "$path" >&2 || :
+    df -Pi -- "$path" >&2 || :
+    exit 1
+}
+
+check_directory() {
+    path=$1
+    [ ! -L "$path" ] && [ -d "$path" ] ||
+        storage_error "$path" "expected a real directory"
+    metadata=$(stat -c '%u:%g %a' -- "$path") ||
+        storage_error "$path" "cannot inspect directory owner and mode"
+    case "$metadata" in
+        0:*) ;;
+        *) storage_error "$path" "expected UID 0, found owner and mode: $metadata" ;;
+    esac
+    acl=$(getfacl -cpne -- "$path") ||
+        storage_error "$path" "cannot read access ACL (owner and mode: $metadata)"
+    # Inspect effective access entries only. A default ACL does not grant
+    # write access to this directory and may be needed by existing apps.
+    if ! printf '%s\n' "$acl" | awk '
+        /^(group:|other:|user:[^:]+:)/ {
+            split($0, entry, "#effective:")
+            split(entry[1], field, ":")
+            if ($0 ~ /^user:0:/) next
+            perms = entry[2] == "" ? field[3] : entry[2]
+            if (perms ~ /w/) { print $0; denied = 1 }
+        }
+        END { exit denied }
+    ' >&2; then
+        storage_error "$path" "non-owner write access (owner and mode: $metadata)"
+    fi
+}
+
+check_writable_mount() {
+    mount_path=$1
+    options=$(findmnt -rn -o OPTIONS --target "$mount_path") ||
+        storage_error "$mount_path" "cannot determine storage mount options"
+    case ",$options," in
+        *,rw,*) ;;
+        *) storage_error "$mount_path" "storage mount must be read-write, options=$options" ;;
+    esac
+}
+
+check_declared_mount() {
+    directory=$1
+    if ! source=$(findmnt -rn --fstab -o SOURCE --mountpoint "$directory"); then
+        [ "$directory" != /userdata ] ||
+            findmnt -rn --mountpoint "$directory" >/dev/null ||
+            storage_error "$directory" "configured storage mount is missing"
+        return
+    fi
+    case "$source" in
+        UUID=*|PARTUUID=*)
+            tag=${source%%=*}
+            expected=${source#*=}
+            actual=$(findmnt -rn -o "$tag" --mountpoint "$directory") ||
+                storage_error "$directory" "configured storage mount is missing ($source)"
+            expected=$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')
+            actual=$(printf '%s' "$actual" | tr '[:upper:]' '[:lower:]')
+            [ -n "$expected" ] && [ "$actual" = "$expected" ] ||
+                storage_error "$directory" "expected $source, found $tag=${actual:-unknown}"
+            ;;
+        *)
+            findmnt -rn --mountpoint "$directory" >/dev/null ||
+                storage_error "$directory" "configured storage mount is missing"
+            ;;
+    esac
+}
+
+check_directory_chain() {
+    check_directory /
+    component=$1
+    while [ "$component" != / ]; do
+        check_directory "$component"
+        check_declared_mount "$component"
+        component=$(dirname -- "$component")
+    done
+}
+
+read_arguments() {
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --root)
+                [ "$#" -gt 1 ] && [ -n "$2" ] || fail "missing path after --root"
+                cli_root=$2
+                shift
+                ;;
+            --root=*)
+                cli_root=${1#*=}
+                [ -n "$cli_root" ] || fail "empty --root"
+                ;;
+            --config|-c)
+                [ "$#" -gt 1 ] && [ -n "$2" ] || fail "missing path after $1"
+                config_file=$2
+                shift
+                ;;
+            --config=*|-c=*)
+                config_file=${1#*=}
+                [ -n "$config_file" ] || fail "empty containerd config path"
+                ;;
+        esac
+        shift
+    done
+}
+
 default_root=/var/lib/containerd
-probe_path=$default_root
-[ -d "$probe_path" ] || probe_path=/var/lib
+cli_root=
+config_file=
+read_arguments "$@"
+if [ -n "$config_file" ] && [ ! -f "$config_file" ]; then
+    fail "stage=config cannot read explicit configuration: $config_file"
+fi
+configured_root=$default_root
+if [ -n "$cli_root" ]; then
+    configured_root=$cli_root
+elif [ -n "$config_file" ] || [ -e /etc/containerd/config.toml ] || [ -L /etc/containerd/config.toml ]; then
+    config=$(/usr/bin/containerd "$@" config dump) ||
+        fail "stage=config cannot read effective containerd configuration"
+    configured_root=$(printf '%s' "$config" | /usr/bin/python3 -c '
+import sys
+import tomllib
 
-default_fs=$(findmnt -n -o FSTYPE --target "$probe_path") ||
-    fail "cannot determine filesystem for $probe_path"
-
-if [ "$default_fs" != overlay ]; then
-    exec /usr/bin/containerd "$@"
+root = tomllib.loads(sys.stdin.read()).get("root")
+if not isinstance(root, str) or not root or any(ord(char) < 32 for char in root):
+    sys.exit("invalid containerd root in effective configuration")
+print(root)
+    ') || fail "stage=config cannot resolve containerd data root"
 fi
 
-userdata_fs=$(findmnt -n -o FSTYPE --mountpoint /userdata) ||
-    fail "containerd requires /userdata to be mounted when its default storage is on OverlayFS"
+case "$configured_root" in
+    /*) ;;
+    *) fail "stage=config containerd root must be an absolute path" ;;
+esac
+
+if [ -n "$cli_root" ] || [ "$configured_root" != "$default_root" ]; then
+    path=$(realpath -ms -- "$configured_root") ||
+        storage_error "$configured_root" "cannot normalize explicit storage directory"
+    canonical=$(realpath -e -- "$configured_root") ||
+        storage_error "$configured_root" "explicit storage directory must already exist"
+    [ "$canonical" = "$path" ] && [ "$path" != / ] ||
+        storage_error "$path" "expected a storage directory without symlinks"
+    configured_root=$path
+    check_directory_chain "$configured_root"
+    check_writable_mount "$configured_root"
+    printf 'houzzkit-containerd: stage=storage source=explicit root=%s\n' "$configured_root" >&2
+    if [ -n "$cli_root" ]; then
+        exec /usr/bin/containerd "$@"
+    fi
+    exec /usr/bin/containerd --root "$configured_root" "$@"
+fi
+
+probe_path=$default_root
+if [ ! -e "$default_root" ] && [ ! -L "$default_root" ]; then
+    probe_path=/var/lib
+fi
+[ ! -L "$probe_path" ] || storage_error "$probe_path" "default storage must not be a symlink"
+for directory in /var /var/lib "$default_root"; do
+    check_declared_mount "$directory"
+done
+
+default_fs=$(findmnt -rn -o FSTYPE --target "$probe_path") ||
+    fail "stage=storage cannot determine filesystem for $probe_path"
+
+if [ "$default_fs" != overlay ]; then
+    check_directory_chain "$probe_path"
+    check_writable_mount "$probe_path"
+    printf 'houzzkit-containerd: stage=storage source=default root=%s\n' "$default_root" >&2
+    exec /usr/bin/containerd --root "$default_root" "$@"
+fi
+
+[ ! -L /userdata ] || storage_error /userdata "mount point must not be a symlink"
+userdata_fs=$(findmnt -rn -o FSTYPE --mountpoint /userdata) ||
+    storage_error /userdata "must be mounted when default storage is on OverlayFS"
 [ "$userdata_fs" = ext4 ] ||
-    fail "/userdata must be a directly mounted ext4 filesystem for containerd"
+    storage_error /userdata "expected an independent ext4 mount, found $userdata_fs"
+userdata_root=$(findmnt -rn -o FSROOT --mountpoint /userdata) ||
+    storage_error /userdata "cannot determine filesystem root"
+[ "$userdata_root" = / ] ||
+    storage_error /userdata "the mount must expose the filesystem root, found $userdata_root"
+userdata_options=$(findmnt -rn -o OPTIONS --mountpoint /userdata) ||
+    storage_error /userdata "cannot determine mount options"
+case ",$userdata_options," in
+    *,rw,*) ;;
+    *) storage_error /userdata "mount must be read-write, options=$userdata_options" ;;
+esac
+check_directory /
+check_directory /userdata
+check_declared_mount /userdata
 
 persistent_root=/userdata/containerd
-[ ! -L "$persistent_root" ] || fail "$persistent_root must not be a symlink"
-mkdir -p -m 0711 "$persistent_root"
-storage_mount=$(findmnt -n -o TARGET --target "$persistent_root") ||
-    fail "cannot determine mount for $persistent_root"
-[ "$storage_mount" = /userdata ] || fail "$persistent_root is not on the /userdata mount"
-
+[ ! -L "$persistent_root" ] ||
+    storage_error "$persistent_root" "storage directory must not be a symlink"
+check_declared_mount "$persistent_root"
+if [ ! -e "$persistent_root" ]; then
+    mkdir -m 0711 -- "$persistent_root" ||
+        storage_error /userdata "cannot create $persistent_root"
+fi
+storage_mount=$(findmnt -rn -o TARGET --target "$persistent_root") ||
+    storage_error "$persistent_root" "cannot determine storage mount"
+[ "$storage_mount" = /userdata ] ||
+    storage_error "$persistent_root" "expected storage on /userdata, found $storage_mount"
+check_directory "$persistent_root"
+printf 'houzzkit-containerd: stage=storage source=overlay-fallback root=%s\n' "$persistent_root" >&2
 exec /usr/bin/containerd --root "$persistent_root" "$@"

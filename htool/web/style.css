@@ -79,3 +79,8 @@ pre { background: var(--stage); border: 1px solid var(--line); border-radius: 8p
 .check-list { margin-bottom: 0; }
 .check-list dt { margin-top: 13px; font-weight: 650; }
 .check-list dd { margin: 4px 0 10px; color: var(--secondary); overflow-wrap: anywhere; }
+
+#restore-items input[type="checkbox"], #restore-overwrite, #reset-backup { width: auto; min-height: auto; margin-inline-end: 5px; accent-color: var(--accent); }
+#maintenance-auth { width: min(92vw, 480px); padding: 0; border: 0; border-radius: 12px; background: var(--panel); color: var(--ink); }
+#maintenance-auth::backdrop { background: rgb(0 0 0 / .35); }
+#log-records { max-height: 60vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }

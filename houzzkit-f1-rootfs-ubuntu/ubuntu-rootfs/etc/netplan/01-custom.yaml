@@ -6,7 +6,11 @@ network:
     eno1:
       dhcp4: true
       dhcp4-overrides:
-        use-routes: false
-        use-dns: false
+        route-metric: 600
       addresses:
-        - 192.168.55.1/24  #192.168.55.1 子网掩码255.255.255.0
+        - 192.168.55.1/24
+    eno2:
+      optional: true
+      dhcp4: true
+      dhcp4-overrides:
+        route-metric: 100

@@ -5,14 +5,18 @@ rootfs=$1
 firmware=$2
 version=$3
 root_partuuid=$4
+ubuntu_udev_rules=$(dirname "$(realpath "$0")")/../houzzkit-f1-rootfs-ubuntu/ubuntu-rootfs/etc/udev/rules.d
 readelf -h "$rootfs/usr/lib/systemd/systemd" | grep 'AArch64' >/dev/null
-for package in avahi-daemon docker.io docker-compose-v2 openssh-server systemd-resolved; do
+for package in acl avahi-daemon docker.io docker-compose-v2 openssh-server python3 systemd-resolved; do
   [[ "$(dpkg-query --admindir="$rootfs/var/lib/dpkg" -W -f='${Status}' "$package")" == 'install ok installed' ]]
 done
 
 install -d "$rootfs/usr/lib/firmware" "$rootfs/etc/systemd/network" \
   "$rootfs/etc/ssh/sshd_config.d" \
-  "$rootfs/etc/docker" "$rootfs/etc/sysctl.d"
+  "$rootfs/etc/docker" "$rootfs/etc/sysctl.d" "$rootfs/etc/udev/rules.d"
+# Keep serial device permissions identical in the Ubuntu and Armbian images.
+install -m 0644 "$ubuntu_udev_rules/51-tty.rules" "$ubuntu_udev_rules/51-ttyusb.rules" \
+  "$rootfs/etc/udev/rules.d/"
 rsync -a "$firmware/" "$rootfs/usr/lib/firmware/"
 
 printf 'houzzkit\n' > "$rootfs/etc/hostname"
@@ -33,8 +37,7 @@ DHCP=ipv4
 Address=192.168.55.1/24
 
 [DHCPv4]
-UseRoutes=no
-UseDNS=no
+RouteMetric=600
 EOF
 cat > "$rootfs/etc/systemd/network/20-houzzkit-ethernet.network" <<'EOF'
 [Match]
@@ -42,6 +45,9 @@ Name=en* eth*
 
 [Network]
 DHCP=yes
+
+[DHCPv4]
+RouteMetric=100
 EOF
 cat > "$rootfs/etc/ssh/sshd_config.d/10-houzzkit.conf" <<'EOF'
 PermitRootLogin no
@@ -49,12 +55,6 @@ PubkeyAuthentication yes
 PasswordAuthentication yes
 KbdInteractiveAuthentication no
 UsePAM yes
-EOF
-cat > "$rootfs/etc/docker/daemon.json" <<'EOF'
-{
-  "log-driver": "json-file",
-  "log-opts": {"max-size": "10m", "max-file": "3"}
-}
 EOF
 printf 'vm.swappiness=10\n' > "$rootfs/etc/sysctl.d/99-houzzkit-memory.conf"
 cat > "$rootfs/etc/systemd/system/houzzkit-zram.service" <<'EOF'

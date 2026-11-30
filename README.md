@@ -5,7 +5,10 @@
 - [下载 GitHub Releases](https://github.com/HerbertHe/houzzkit-f1-firmware/releases)
 - [查看 GitHub Actions](https://github.com/HerbertHe/houzzkit-f1-firmware/actions/workflows/firmware.yml)
 - [Armbian 可执行适配方案](docs/armbian-adaptation.md)
-- [第一期 SSD 管理方案](docs/ssd-management-phase-1.md)
+- [固件权限与 htool 数据维护需求任务表](docs/data-maintenance-tasks.md)
+- [第一期用户数据维护方案](docs/user-data-maintenance.md)
+- [htool 备份、还原与日志用法](docs/htool-backup-usage.md)
+- [第二期 SSD 管理方案](docs/ssd-management.md)
 - [在线更新与回滚方案](docs/firmware-update-rollback.md)
 - [变更记录](CHANGELOG.md)
 
@@ -32,7 +35,7 @@
 ## 刷机前准备
 
 1. 从同一个 Release 下载所有镜像文件和同名 `.sha256`。需要稳定版本时选正式 Release。
-2. 备份设备上的系统和应用数据。整包升级可能重写分区及清除数据。保证设备独立供电，并用能传数据的 USB 线将 F1 的 OTG 口接到电脑。板级说明标注为下方 USB 口。
+2. 将用户配置、已安装的软件清单和应用数据备份到电脑或外部存储。整包升级可能重写分区及清除数据，刷机前先核对外部备份。保证设备独立供电，并用能传数据的 USB 线将 F1 的 OTG 口接到电脑。板级说明标注为下方 USB 口。 [用户数据维护方案](docs/user-data-maintenance.md)
 3. 进入 Rockchip 模式。现有系统可启动时，按住 **RECOVERY**，点按 **RESET**，等待约 5 秒再松开 RECOVERY，进入 **LOADER**。空盘或无法启动时，按住板上的 **MASKROM** 键，点按 RESET，再松开 MASKROM。
 4. 工具出现多个 Rockchip 设备时先核对或断开其他设备。刷写过程中保持电源和 USB 连接。
 
@@ -133,19 +136,23 @@ sudo ./upgrade_tool uf "$HOME/Downloads/实际固件名称.img"
 
 Ubuntu 和 Armbian 共用随系统常驻的 [htoold](htool) 工作台和首启向导，无需接 HDMI。
 
-1. 将 F1 靠近 HDMI 的管理口接入可信的局域网，电脑接入同一网络。打开 `https://houzzkit.local`。如果网络不支持 mDNS，可在路由器中查到管理口的 DHCP 地址，再用该 IP 加 `:443` 访问。
+1. 将 F1 接入可信的局域网，电脑接入同一网络。打开 `https://houzzkit.local`。如果网络不支持 mDNS，可在路由器中查到 F1 的 DHCP 地址，再用该 IP 加 `:443` 访问。
 2. 没有 DHCP 时，可网线直连。将电脑的直连网口设为 `192.168.55.2/24`，网关留空，再打开 `https://192.168.55.1:443`。设备生成自签名 HTTPS 证书，在确认设备身份后处理浏览器提示。
 3. 在第一步为 `root` 设置管理员密码，第二步创建普通用户。完成页会给出 SSH 命令和工作台入口。用普通用户的密码登录，需要管理权限时执行 `su -` 并输入管理员密码。
 
-HTTP 80 会跳转到 HTTPS 443，密码仅通过 HTTPS 提交。首启页面只接受管理口连接，无配对码，首个成功提交创建账号。注册完成后会锁定，重启后继续保持。两种固件均禁止 `root` 直接通过 SSH 登录。 [首启排查与恢复](docs/htool-first-boot.md)
+HTTP 80 会跳转到 HTTPS 443，密码仅通过 HTTPS 提交。网页服务监听各网口，首启无配对码，首个成功提交创建账号。设置完成前，请只连接可信网络。注册完成后会锁定，重启后继续保持。两种固件均禁止 `root` 直接通过 SSH 登录。 [首启排查与恢复](docs/htool-first-boot.md)
 
 初始化完成后，SSH 可以使用完成页提供的主机名或 IP。运行 `findmnt -no SOURCE,FSTYPE /` 可核对根分区位于 eMMC。Ubuntu 版本读 `/etc/os-release`；Armbian 的版本与板名读 `/etc/armbian-release`。Armbian 的 NVMe 数据迁移与 Compose 部署见 [适配方案](docs/armbian-adaptation.md)。
 
 ### htoold 工作台
 
-首页 `/` 根据设备状态进入 `/welcome` 或 `/login`。完成初始化后，用系统管理员 root 密码在网页登录。已登录时首页显示设备映射，侧栏提供启动检查和固件更新入口。设备映射页可在线绑定 Zigbee 协调器并复制 Compose 配置。启动检查页保留最近三次完整记录。固件更新页目前显示「敬请期待」。工作台接下来的交付分为 SSD 管理、数据维护和固件更新三期。 [分期方案](docs/firmware-update-rollback.md#分期路线)
+首页 `/` 根据设备状态进入 `/welcome` 或 `/login`。完成初始化后，用系统管理员 root 密码在网页登录。已登录时首页显示设备映射，侧栏提供启动检查和固件更新入口。设备映射页可在线绑定 Zigbee 协调器并复制 Compose 配置。启动检查页保留最近三次完整记录。固件更新页目前显示「敬请期待」。工作台包含「数据与存储」和「日志」页面。管理员可以下载和还原可移植备份、二次确认后清理还原旧副本或恢复出厂，以及查询、导出和清理受管日志。随后实现 SSD 管理与在线更新。 [分期方案](docs/firmware-update-rollback.md#分期路线)
 
 Ubuntu 和 Armbian 均预装 Docker 和 Compose v2，1Panel 由用户自行安装。开机时先恢复 Zigbee 设备映射，再启动 Docker。协调器缺失时，等待结束后 Docker 仍可启动。绑定、自启和 1Panel 编排方法见 [Docker 硬件直通指南](docs/docker-hardware-passthrough.md)。
+
+固件提供管理员诊断命令 `houzzkit-system-check`。可在 1Panel 安装前后记录实际挂载、剩余空间和 inode、Docker 数据路径、socket 权限及 daemon 配置摘要。软件安装、权限排查和双镜像实机验收见[固件权限专项验收](docs/firmware-permissions.md)。
+
+两套固件的 Docker 防火墙工具使用 `iptables-nft` 和 `ip6tables-nft`。containerd 优先使用管理员已配置的数据路径。默认数据路径位于 OverlayFS 时，启动脚本会使用独立挂载且可写的 ext4 `/userdata/containerd`。挂载不符合要求时，containerd 会报错并暂停启动。Docker 的 `data-root` 仍由 Docker 自身配置。 [1Panel 安装前的 Docker 验证](docs/docker-hardware-passthrough.md#安装-1panel-前验证-docker)
 
 工作台的陶土色配色、侧栏和卡片布局参考了 **7Dollar**。 [itsmaiGe/luci-theme-7dollar](https://github.com/itsmaiGe/luci-theme-7dollar)
 
@@ -154,7 +161,7 @@ Ubuntu 和 Armbian 均预装 Docker 和 Compose v2，1Panel 由用户自行安�
 - **Ubuntu** 使用仓库中的 Ubuntu 24.04 ARM64 根文件树。**Armbian** 则由固定版本的官方 Build Framework 生成 Noble ARM64 Minimal 用户态，然后加入 F1 的固件文件、首启配置和相匹配的 BSP 内核模块。
 - 共享构建使用 F1 BSP 生成 boot、Recovery、U-Boot、分区表和 Rockchip `update.img`。两种固件共享包清单、镜像头、压缩校验和发布逻辑。
 - 推送到 `main` 或更新目标为 `main` 的 PR 时，某发行版的 rootfs、构建脚本或专属工作流改动触发对应构建。共享 BSP、htool 和共享工作流改动触发两种构建。只改根 README、`docs/` 或版权文件会跳过，`main` 也可手动触发。
-- `main` 构建成功后发布正式版，同仓库 PR 发布预发行版，Fork PR 可下载 Actions 构建产物。两种固件分别按工作流启动时的北京时间编号，同仓库 PR 和正式版共用当日序号。重跑同一工作流沿用原编号，镜像内的 `/etc/houzzkit-firmware.json` 与 Release 中的版本记录一致。历史版本仍可按原名称下载。以 Armbian 为例，当天第一个是 `houzzkit-firmware-armbian-2026_11_26`，第二个加 `_1`。
+- `main` 是正式发布分支。推送触发的固件构建成功后自动发布正式版，变更记录按提交到 `main` 的北京时间日期归档。同仓库 PR 发布预发行版，Fork PR 可下载 Actions 构建产物。两种固件分别按工作流启动时的北京时间编号，同仓库 PR 和正式版共用当日序号。重跑同一工作流沿用原编号，镜像内的 `/etc/houzzkit-firmware.json` 与 Release 中的版本记录一致。历史版本仍可按原名称下载。以 Armbian 为例，当天第一个是 `houzzkit-firmware-armbian-2026_11_26`，第二个加 `_1`。
 
 - 镜像版本记录包含 GitHub Actions 运行编号、实际打包的 BSP 内核版本、分区布局标识和分区模板的 SHA-256。当前布局标识为 `rockchip-gpt-single-rootfs-v1`。打包按镜像大小调整分区时，模板校验值仍标识构建输入。
 - Ubuntu 和 Armbian 可并行构建与发布正式版。请在 Releases 中按设备当前发行版下载。GitHub 的 Latest 仅用于仓库页面展示，标记更新失败只产生告警。标记按日期和数字序号选出，两种固件同一天同序号时优先 Armbian。后续工作台按设备发行版和签名清单选择具体版本及下载文件。

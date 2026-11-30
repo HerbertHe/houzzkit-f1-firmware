@@ -1,0 +1,267 @@
+"""Install shared image defaults and verify the permissions packed into ext4."""
+
+import argparse
+import json
+import os
+import re
+import stat
+import subprocess
+import tempfile
+from pathlib import Path
+
+PTP_HELPER = "/usr/lib/aarch64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-ptp-helper"
+APT_DIRS = ("/var/lib/apt/lists", "/var/cache/apt/archives")
+APT_PARTIALS = tuple(f"{directory}/partial" for directory in APT_DIRS)
+RESOLVER = "/run/systemd/resolve/stub-resolv.conf"
+NETWORK_LINKS = (
+    "multi-user.target.wants/systemd-networkd.service",
+    "sysinit.target.wants/systemd-resolved.service",
+)
+MAINTENANCE_LINKS = {
+    "multi-user.target.wants/htool-factory-reset.service": "htool-factory-reset.service",
+    "htool-account.socket.requires/htool-factory-reset.service": "htool-factory-reset.service",
+    "docker.service.requires/htool-factory-reset.service": "htool-factory-reset.service",
+    "containerd.service.requires/htool-factory-reset.service": "htool-factory-reset.service",
+    "multi-user.target.wants/htool-restore-recovery.service": "htool-restore-recovery.service",
+    "docker.service.requires/htool-restore-recovery.service": "htool-restore-recovery.service",
+}
+TTY_RULES = ("51-tty.rules", "51-ttyusb.rules")
+POSIX_ACLS = ("system.posix_acl_access", "system.posix_acl_default")
+ACL_PARENTS = ("/", "/etc", "/var", "/var/lib")
+UNITS = {
+    "/usr/lib/systemd/system/htoold.service": ("User=htool", "ProtectSystem=strict"),
+    "/usr/lib/systemd/system/htool-account.service": ("ReadWritePaths=/etc /home",),
+    "/usr/lib/systemd/system/htool-account.socket": ("SocketUser=htool", "SocketMode=0600"),
+    "/usr/lib/systemd/system/htool-hardware.socket": ("SocketUser=htool", "SocketMode=0600"),
+    "/usr/lib/systemd/system/htool-maintenance.socket": ("SocketUser=htool", "SocketMode=0600"),
+    "/usr/lib/systemd/system/htool-maintenance.service": ("StateDirectoryMode=0700",),
+    "/usr/lib/systemd/system/htool-restore-recovery.service": ("Before=docker.service",),
+    "/usr/lib/systemd/system/htool-factory-reset.service": (
+        "ConditionPathExists=/var/lib/htool-maintenance/factory-reset.json",
+    ),
+    "/usr/lib/systemd/system/docker.service.d/10-htool-hardware.conf": (
+        "After=htool-hardware.service",
+    ),
+    "/usr/lib/systemd/system/docker.socket.d/10-houzzkit-permissions.conf": (
+        "SocketUser=root", "SocketGroup=docker", "SocketMode=0660",
+    ),
+    "/usr/lib/systemd/system/containerd.service.d/10-houzzkit-storage.conf": (
+        "ExecStart=/usr/local/libexec/houzzkit-containerd",
+    ),
+}
+
+
+def account_id(root, database, name):
+    for line in (root / "etc" / database).read_text().splitlines():
+        fields = line.split(":")
+        if fields[0] == name:
+            return int(fields[2])
+    raise ValueError(f"{database}: missing {name}")
+
+
+def prepare(root, flavor):
+    apt_uid = account_id(root, "passwd", "_apt")
+    account_id(root, "group", "docker")
+    directories = {"/home": (0, 0o755), "/tmp": (0, 0o1777), "/var/tmp": (0, 0o1777)}
+    directories.update({path: (0, 0o755) for path in APT_DIRS})
+    directories.update({path: (apt_uid, 0o700) for path in APT_PARTIALS})
+    for entry, (uid, mode) in directories.items():
+        path = root / entry.lstrip("/")
+        if path.is_symlink():
+            raise ValueError(f"{entry}: expected a real directory")
+        path.mkdir(parents=True, exist_ok=True)
+        os.chown(path, uid, 0)
+        path.chmod(mode)
+
+    resolver = root / "etc/resolv.conf"
+    if not resolver.is_symlink() or os.readlink(resolver) != RESOLVER:
+        resolver.unlink(missing_ok=True)
+        resolver.symlink_to(RESOLVER)
+
+    if flavor == "ubuntu":
+        # This is an offline image after the APT subprocess has exited.
+        # Drop the snapshot's stale locks, archives and indexes.
+        archives = root / "var/cache/apt/archives"
+        lists = root / "var/lib/apt/lists"
+        cache_files = list(archives.glob("*.deb"))
+        cache_files.append(archives / "lock")
+        cache_files.extend(path for path in lists.iterdir() if path.name not in {"partial", "auxfiles"})
+        cache_files.extend((root / "var/cache/apt").glob("*pkgcache.bin"))
+        removed_bytes = 0
+        for path in cache_files:
+            if path.is_file() and not path.is_symlink():
+                removed_bytes += path.stat().st_size
+                path.unlink()
+        print(f"rootfs-policy: flavor=ubuntu stage=clean-apt-cache removed_bytes={removed_bytes}", flush=True)
+
+    docker_dir = root / "etc/docker"
+    docker_dir.mkdir(exist_ok=True)
+    config = docker_dir / "daemon.json"
+    if config.is_symlink():
+        raise ValueError(f"unexpected symlink in offline rootfs: {config}")
+    exists = config.exists()
+    settings = json.loads(config.read_text()) if exists else {}
+    if not isinstance(settings, dict):
+        raise ValueError(f"{config}: expected a JSON object")
+    if settings.setdefault("log-driver", "json-file") == "json-file":
+        options = settings.setdefault("log-opts", {})
+        if not isinstance(options, dict):
+            raise ValueError(f"{config}: expected an object for log-opts")
+        options.setdefault("max-size", "10m")
+        options.setdefault("max-file", "3")
+    config.write_text(json.dumps(settings, indent=2) + "\n")
+    if not exists:
+        config.chmod(0o644)
+
+    # Git/ACL manifests lose xattrs. Restore the Ubuntu package's recorded
+    # non-setuid PTP helper mode with the capability used by its postinst.
+    helper = root / PTP_HELPER.lstrip("/")
+    if flavor == "ubuntu" and helper.is_file() and not helper.stat().st_mode & stat.S_ISUID:
+        subprocess.run(
+            ["setcap", "cap_sys_nice,cap_net_bind_service,cap_net_admin+ep", str(helper)],
+            check=True,
+        )
+    policy = root / "usr/sbin/policy-rc.d"
+    if policy.is_symlink() or (policy.is_file() and policy.stat().st_mode & 0o111):
+        raise ValueError("offline policy-rc.d survived into the target image")
+
+
+def expected_modes(root):
+    apt_uid = account_id(root, "passwd", "_apt")
+    shadow_gid = account_id(root, "group", "shadow")
+    entries = {
+        "/etc/passwd": ((0, 0, 0o644),),
+        "/etc/group": ((0, 0, 0o644),),
+        "/etc/shadow": ((0, shadow_gid, 0o640), (0, shadow_gid, 0o600), (0, 0, 0o600)),
+        "/etc/gshadow": ((0, shadow_gid, 0o640), (0, shadow_gid, 0o600), (0, 0, 0o600)),
+        "/etc/htool": ((0, 0, 0o700),),
+        "/etc/htool/uninitialized": ((0, 0, 0o600),),
+        "/etc/docker/daemon.json": ((0, 0, 0o644), (0, 0, 0o640), (0, 0, 0o600)),
+        "/home": ((0, 0, 0o755),),
+        "/tmp": ((0, 0, 0o1777),),
+        "/var/tmp": ((0, 0, 0o1777),),
+        "/var/lib/dpkg": ((0, 0, 0o755),),
+        "/var/lib/dpkg/status": ((0, 0, 0o644),),
+        "/usr/bin/su": ((0, 0, 0o4755),),
+        "/usr/bin/sudo": ((0, 0, 0o4755),),
+        "/usr/local/bin/htoold": ((0, 0, 0o755),),
+        "/usr/local/libexec/htoold-pam": ((0, 0, 0o750),),
+        "/usr/local/libexec/houzzkit-containerd": ((0, 0, 0o755),),
+        "/usr/local/sbin/houzzkit-system-check": ((0, 0, 0o755),),
+    }
+    entries.update({path: ((0, 0, 0o755),) for path in APT_DIRS})
+    entries.update({path: ((apt_uid, 0, 0o700),) for path in APT_PARTIALS})
+    entries.update({path: ((0, 0, 0o644),) for path in UNITS})
+    entries.update({f"/etc/udev/rules.d/{rule}": ((0, 0, 0o644),) for rule in TTY_RULES})
+    return entries
+
+
+def image_metadata(image, path):
+    result = subprocess.run(
+        ["debugfs", "-R", f"stat {path}", str(image)],
+        check=True, capture_output=True, text=True,
+    )
+    mode = re.search(r"\bMode:\s+([0-7]+)", result.stdout)
+    owner = re.search(r"\bUser:\s+(\d+)\s+Group:\s+(\d+)", result.stdout)
+    if not mode or not owner:
+        raise ValueError(f"image: cannot read inode for {path}: {result.stderr.strip()}")
+    return (int(owner[1]), int(owner[2]), int(mode[1], 8)), result.stdout
+
+
+def verify_attribute(target, image, path, details, attribute):
+    present = attribute in os.listxattr(target)
+    packed = re.search(rf"^\s+{re.escape(attribute)} \(", details, re.MULTILINE)
+    if present != bool(packed):
+        raise ValueError(f"{path}: {attribute} presence differs in the image")
+    if present:
+        with tempfile.TemporaryDirectory() as stage:
+            extracted = Path(stage) / "attribute"
+            # Read without -r so debugfs exposes POSIX ACLs in the Linux xattr format.
+            result = subprocess.run(
+                ["debugfs", "-R", f'ea_get -f "{extracted}" {path} {attribute}', str(image)],
+                check=True, capture_output=True,
+            )
+            if not extracted.is_file() or extracted.read_bytes() != os.getxattr(target, attribute):
+                error = result.stderr.decode(errors="replace").strip()
+                raise ValueError(f"{path}: image {attribute} does not match source: {error}")
+    return present
+
+
+def verify(root, flavor, image):
+    resolver = root / "etc/resolv.conf"
+    if not resolver.is_symlink() or os.readlink(resolver) != RESOLVER:
+        raise ValueError(f"/etc/resolv.conf: expected the resolved stub link to {RESOLVER}")
+    _, details = image_metadata(image, "/etc/resolv.conf")
+    if f'Fast link dest: "{RESOLVER}"' not in details:
+        raise ValueError(f"/etc/resolv.conf: missing resolved stub link in the image")
+    for link in NETWORK_LINKS:
+        if not (root / "etc/systemd/system" / link).is_symlink():
+            raise ValueError(f"{link}: expected a link enabling the network service")
+    for link, unit in MAINTENANCE_LINKS.items():
+        path = f"/etc/systemd/system/{link}"
+        target = root / path.lstrip("/")
+        if not target.is_symlink():
+            raise ValueError(f"{path}: expected an enabled maintenance service link")
+        destination = os.readlink(target)
+        normalized = os.path.normpath(os.path.join(os.path.dirname(path), destination))
+        expected = root / "usr/lib/systemd/system" / unit
+        if (root / normalized.lstrip("/")).resolve() != expected:
+            raise ValueError(f"{path}: unexpected service link destination {destination}")
+        _, details = image_metadata(image, path)
+        if f'Fast link dest: "{destination}"' not in details:
+            raise ValueError(f"{path}: maintenance service link was not preserved in the image")
+    for path, permitted in expected_modes(root).items():
+        target = root / path.lstrip("/")
+        info = target.lstat()
+        metadata = (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode))
+        if target.is_symlink() or metadata not in permitted:
+            raise ValueError(f"{path}: expected {permitted}, found {metadata} or symlink")
+        packed, details = image_metadata(image, path)
+        if packed != metadata:
+            raise ValueError(f"{path}: image metadata {packed} differs from source {metadata}")
+        for attribute in POSIX_ACLS:
+            verify_attribute(target, image, path, details, attribute)
+    for path in ACL_PARENTS:
+        target = root / path.lstrip("/")
+        _, details = image_metadata(image, path)
+        for attribute in POSIX_ACLS:
+            verify_attribute(target, image, path, details, attribute)
+    for path, required in UNITS.items():
+        lines = set((root / path.lstrip("/")).read_text().splitlines())
+        if not set(required) <= lines:
+            raise ValueError(f"{path}: missing expected directives {set(required) - lines}")
+    for rule in TTY_RULES:
+        if 'MODE="0666"' not in (root / "etc/udev/rules.d" / rule).read_text():
+            raise ValueError(f"{rule}: expected shared TTY device permissions")
+    helper = root / PTP_HELPER.lstrip("/")
+    if helper.is_file():
+        mode = helper.stat().st_mode
+        packed, details = image_metadata(image, PTP_HELPER)
+        if packed[2] != stat.S_IMODE(mode):
+            raise ValueError(f"{PTP_HELPER}: mode changed in the image")
+        has_file_capability = verify_attribute(helper, image, PTP_HELPER, details, "security.capability")
+        if flavor == "ubuntu" and not has_file_capability and not mode & stat.S_ISUID:
+            raise ValueError(f"{PTP_HELPER}: expected package capability or setuid mode")
+    print(f"rootfs-policy: flavor={flavor} stage=verify-image member={image.name} OK", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("flavor", choices=("ubuntu", "armbian"))
+    parser.add_argument("--verify-image", type=Path)
+    args = parser.parse_args()
+    root = args.root.resolve()
+    if root == Path("/") or not (root / "etc/passwd").is_file():
+        parser.error("expected an offline rootfs")
+    try:
+        if args.verify_image:
+            verify(root, args.flavor, args.verify_image)
+        else:
+            prepare(root, args.flavor)
+    except (OSError, ValueError, subprocess.CalledProcessError) as err:
+        parser.exit(1, f"rootfs-policy: flavor={args.flavor}: {err}\n")
+
+
+if __name__ == "__main__":
+    main()

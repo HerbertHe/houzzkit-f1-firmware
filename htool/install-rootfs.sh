@@ -41,6 +41,8 @@ for unit in "$project"/systemd/*.{service,socket}; do
 done
 install -D -m 0644 "$project/systemd/docker.service.d/10-htool-hardware.conf" \
   "$rootfs/usr/lib/systemd/system/docker.service.d/10-htool-hardware.conf"
+install -D -m 0644 "$project/systemd/docker.socket.d/10-houzzkit-permissions.conf" \
+  "$rootfs/usr/lib/systemd/system/docker.socket.d/10-houzzkit-permissions.conf"
 systemd-sysusers --root="$rootfs" htool.conf
 rm -f -- "$rootfs/usr/lib/systemd/system/htool-web.service"
 if [[ -L "$rootfs/etc/systemd/system/multi-user.target.wants/htool-web.service" ]]; then
@@ -52,4 +54,4 @@ if [[ "$mode" == fresh ]]; then
   printf 'uninitialized\n' > "$rootfs/etc/htool/uninitialized"
   chmod 0600 "$rootfs/etc/htool/uninitialized"
 fi
-systemctl --root="$rootfs" enable avahi-daemon.service htool-account.socket htool-web.socket htool-redirect.socket htool-hardware.socket htoold.service htool-hardware.service
+systemctl --root="$rootfs" enable avahi-daemon.service htool-account.socket htool-web.socket htool-redirect.socket htool-hardware.socket htool-maintenance.socket htool-maintenance.service htool-factory-reset.service htool-restore-recovery.service htoold.service htool-hardware.service

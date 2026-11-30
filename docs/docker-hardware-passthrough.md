@@ -2,6 +2,25 @@
 
 Ubuntu 和 Armbian 都预装 Docker 和 Compose v2。1Panel 由用户自行安装。先在 htoold 工作台绑定协调器，再通过 1Panel 管理 Zigbee2MQTT 编排。
 
+## 安装 1Panel 前验证 Docker
+
+安装前后运行 `houzzkit-system-check` 并比对输出。1Panel 沿用固件的宿主 Docker 和 Compose，面板的安装与应用管理使用管理员权限。使用已有容器时，用 `docker inspect` 核对其实际日志轮转。完整流程见[固件权限专项验收](firmware-permissions.md#1panel-前后对照和容器数据验收)。
+
+在 F1 的管理员终端执行以下命令，先确认宿主机的容器服务和桥接网络可用。
+
+```bash
+systemctl is-active containerd.service docker.service
+docker info --format 'Server={{.ServerVersion}} Root={{.DockerRootDir}} Driver={{.Driver}}'
+docker compose version
+iptables --version
+ip6tables --version
+```
+
+两条 iptables 命令的版本应显示 `nf_tables`。可用 `docker network create --driver bridge houzzkit-network-check` 验证创建网络，成功后用 `docker network rm houzzkit-network-check` 清理本次创建的网络。
+
+- Docker 服务不可用时，先查看 `journalctl -u containerd.service -u docker.service -b`。如果日志提示 OverlayFS 或 `/userdata`，用 `findmnt --mountpoint /userdata -o SOURCE,FSTYPE,OPTIONS` 核对是否独立挂载为可写 ext4。
+- Docker CLI 可正常连接，但 1Panel 显示 Docker 不可用时，核对 1Panel 管理的是同一个宿主 Docker。容器方式安装时，按实际 1Panel 配置核对 Docker socket 的映射与访问权限。
+
 ## 绑定协调器
 
 1. 从管理口访问 htoold 并以系统管理员身份登录。
@@ -23,6 +42,8 @@ services:
 ```
 
 Zigbee2MQTT 的 `configuration.yaml` 中设置容器内路径 `serial.port: /dev/zigbee`，`serial.adapter` 使用对应设备的协议。单个协调器交给 Zigbee2MQTT 独占，Home Assistant 通过 MQTT 接入。非 root 容器需通过 `group_add` 加入宿主机设备节点对应的数值 GID。可用 `stat -Lc '%g %A' /dev/zigbee_dongle` 核对设备权限。
+
+Ubuntu 和 Armbian 共用串口规则，`ttyUSB*` 和 `tty[0-9]*` 的 udev 权限均为 `0666`。`/dev/zigbee_dongle` 沿用所指设备节点的实际权限，使用 `ttyACM*` 等其他设备时按实际属组配置 Compose。
 
 ## 开机自启
 

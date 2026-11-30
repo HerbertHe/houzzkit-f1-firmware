@@ -1,0 +1,81 @@
+#!/bin/sh
+# Read-only snapshot for installation, disk and service diagnostics.
+set -eu
+
+if [ "$(id -u)" != 0 ]; then
+    printf 'Run houzzkit-system-check from the administrator shell (su -).\n' >&2
+    exit 1
+fi
+
+printf '=== Packages ===\n'
+dpkg --audit
+for package in apt docker.io docker-ce docker-compose-v2 docker-compose-plugin containerd containerd.io; do
+    dpkg-query -W -f='${binary:Package} ${Version} ${db:Status-Status}\n' "$package" 2>/dev/null || :
+done
+
+printf '\n=== Service state ===\n'
+systemctl show -p Id -p LoadState -p ActiveState -p SubState -p Result \
+    ssh.service htool-account.service htoold.service systemd-networkd.service \
+    systemd-resolved.service containerd.service docker.service docker.socket || :
+
+printf '\n=== Network and resolver ===\n'
+ip -br address || :
+ip -4 route show default || :
+printf 'resolv.conf target=%s\n' "$(readlink /etc/resolv.conf || printf 'regular file')"
+resolvectl --no-pager dns || :
+
+printf '\n=== Docker ===\n'
+docker_root=
+if systemctl is-active --quiet docker.service; then
+    docker_root=$(docker -H unix:///run/docker.sock info --format '{{.DockerRootDir}}' 2>/dev/null) || docker_root=
+fi
+if [ -n "$docker_root" ]; then
+    docker -H unix:///run/docker.sock info --format 'root={{.DockerRootDir}} storage={{.Driver}} logging={{.LoggingDriver}}' || :
+    docker compose version || :
+else
+    printf 'Docker root unavailable through the host socket.\n'
+fi
+for file in /run/docker.sock /etc/docker/daemon.json; do
+    if [ -e "$file" ]; then
+        stat -c '%n uid=%u gid=%g mode=%a' -- "$file" || :
+    fi
+done
+if [ -f /etc/docker/daemon.json ]; then
+    sha256sum /etc/docker/daemon.json || :
+fi
+containerd_root=
+containerd_pid=$(systemctl show -p MainPID --value containerd.service) || containerd_pid=
+case "$containerd_pid" in
+    ''|0|*[!0-9]*) ;;
+    *)
+        if [ -r "/proc/$containerd_pid/cmdline" ]; then
+            containerd_root=$(tr '\000' '\n' < "/proc/$containerd_pid/cmdline" |
+                awk '$0 == "--root" { getline; print; exit } /^--root=/ { sub(/^--root=/, ""); print; exit }')
+        fi
+        ;;
+esac
+printf 'containerd active root=%s\n' "${containerd_root:-unavailable}"
+
+printf '\n=== Permissions ===\n'
+for path in / /tmp /var/tmp /etc/passwd /etc/shadow /home /var/lib/dpkg \
+    /var/lib/apt/lists/partial /var/cache/apt/archives/partial \
+    /userdata /var/lib/containerd /userdata/containerd "$docker_root" "$containerd_root"; do
+    if [ -n "$path" ] && [ -e "$path" ]; then
+        stat -c '%n uid=%u gid=%g mode=%a type=%F' -- "$path" || :
+    fi
+done
+
+printf '\n=== Mounted filesystems (space and inodes) ===\n'
+seen_mounts=
+for path in / /var /opt /userdata /var/lib/containerd /userdata/containerd "$docker_root" "$containerd_root"; do
+    [ -n "$path" ] && [ -e "$path" ] || continue
+    mount=$(findmnt -rn -o TARGET --target "$path") || continue
+    printf 'path=%s mount=%s\n' "$path" "$mount"
+    if printf '%s\n' "$seen_mounts" | grep -Fxq -- "$mount"; then
+        continue
+    fi
+    seen_mounts=$(printf '%s\n%s' "$seen_mounts" "$mount")
+    findmnt -rn -o SOURCE,FSTYPE,OPTIONS --target "$path" || :
+    df -hP -- "$path" || :
+    df -iP -- "$path" || :
+done

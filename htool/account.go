@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -49,7 +51,7 @@ type setup struct {
 	mu                   sync.Mutex
 	accounts             accounts
 	statePath, guardPath string
-	freshPath            string
+	freshPath, resetPath string
 	loginLimiter         loginLimiter
 }
 
@@ -137,6 +139,9 @@ func saveJournal(path string, entry journal) error {
 }
 
 func (s *setup) readState() (journal, error) {
+	if resetPending(s.resetPath) {
+		return journal{}, errors.New("factory reset is in progress")
+	}
 	guard, err := readJournal(s.guardPath)
 	if err != nil {
 		return journal{}, err
@@ -169,7 +174,27 @@ func unavailable() result {
 
 func setupFailure(stage, message string, err error) result {
 	log.Printf("first-boot setup: stage=%s: %v", stage, err)
+	var pathErr *os.PathError
+	switch {
+	case errors.As(err, &pathErr) && filepath.IsAbs(pathErr.Path):
+		logAccountStorage(stage, filepath.Dir(pathErr.Path))
+	case stage == "create_user_failed":
+		logAccountStorage(stage, "/etc")
+		logAccountStorage(stage, "/home")
+	case stage == "set_user_password_failed" || stage == "set_root_password_failed":
+		logAccountStorage(stage, "/etc")
+	}
 	return result{Code: 503, Error: message + "（" + stage + "）"}
+}
+
+func logAccountStorage(stage, path string) {
+	var fs syscall.Statfs_t
+	if err := syscall.Statfs(path, &fs); err != nil {
+		log.Printf("first-boot setup: stage=%s path=%q statfs=%v", stage, path, err)
+		return
+	}
+	log.Printf("first-boot setup: stage=%s path=%q available_bytes=%d available_inodes=%d",
+		stage, path, uint64(fs.Bavail)*uint64(fs.Bsize), fs.Ffree)
 }
 
 func describeState(entry journal) result {
@@ -320,15 +345,32 @@ func (systemAccounts) nameAvailable(name string) (bool, error) {
 }
 
 func (systemAccounts) create(name, marker string) error {
-	cmd := exec.Command("/usr/sbin/useradd", "--create-home", "--user-group", "--shell", "/bin/bash",
+	cmd := exec.Command("/usr/sbin/useradd", "--create-home", "--user-group", "--key", "HOME_MODE=0750", "--shell", "/bin/bash",
 		"--comment", marker, "--", name)
-	return cmd.Run()
+	return runAccountCommand(cmd, "")
 }
 
 func (systemAccounts) password(name, value string) error {
 	cmd := exec.Command("/usr/sbin/chpasswd")
 	cmd.Stdin = strings.NewReader(name + ":" + value + "\n")
-	return cmd.Run()
+	return runAccountCommand(cmd, value)
+}
+
+// Keep command diagnostics in the service log and leave the public setup error generic.
+func runAccountCommand(cmd *exec.Cmd, password string) error {
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		diagnostic := stderr.String()
+		if password != "" {
+			diagnostic = strings.ReplaceAll(diagnostic, password, "[redacted]")
+		}
+		if diagnostic = strings.TrimSpace(diagnostic); diagnostic != "" {
+			return fmt.Errorf("%s: %w: %q", filepath.Base(cmd.Path), err, diagnostic)
+		}
+		return fmt.Errorf("%s: %w", filepath.Base(cmd.Path), err)
+	}
+	return nil
 }
 
 func decodeJSON(reader io.Reader, target any) error {

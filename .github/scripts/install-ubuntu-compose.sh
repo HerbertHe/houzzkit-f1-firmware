@@ -36,6 +36,7 @@ trap cleanup EXIT
 
 # Mounts are confined to the caller's private mount namespace.
 mount --bind /dev "$rootfs/dev"
+mount --bind /dev/pts "$rootfs/dev/pts"
 mount --bind /proc "$rootfs/proc"
 
 if [[ -e "$rootfs/etc/resolv.conf" || -L "$rootfs/etc/resolv.conf" ]]; then
@@ -67,6 +68,19 @@ options=(
   -o Acquire::Retries=3
 )
 export DEBIAN_FRONTEND=noninteractive
-chroot "$rootfs" /usr/bin/apt-get "${options[@]}" update
-chroot "$rootfs" /usr/bin/apt-get "${options[@]}" install -y --no-install-recommends docker-compose-v2
+run_apt() {
+  phase=$1
+  shift
+  printf 'ubuntu-compose: stage=%s\n' "$phase"
+  if chroot "$rootfs" /usr/bin/apt-get "${options[@]}" "$@"; then
+    return
+  fi
+  printf 'ubuntu-compose: stage=%s APT failed; see preceding output\n' "$phase" >&2
+  df -Pk -- "$rootfs" >&2 || :
+  df -Pi -- "$rootfs" >&2 || :
+  exit 1
+}
+
+run_apt update update
+run_apt install install -y --no-install-recommends docker-compose-v2
 chroot "$rootfs" /usr/bin/docker compose version

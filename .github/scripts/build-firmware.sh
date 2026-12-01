@@ -6,6 +6,12 @@ flavor=${1:-ubuntu}
 export HOUZZKIT_FIXED_GPT=${HOUZZKIT_FIXED_GPT:-0}
 unset HOUZZKIT_BOOT_CONTROL_IMAGE HOUZZKIT_OTA_RECOVERY_RAMDISK
 ota_baseline=${HOUZZKIT_OTA_BASELINE:-1}
+export HOUZZKIT_OTA_LAYOUT=${HOUZZKIT_OTA_LAYOUT:-directory}
+case "$HOUZZKIT_OTA_LAYOUT" in
+  partition) ;;
+  directory) [[ "$ota_baseline" == 1 ]] || { echo "Directory OTA requires the OTA baseline" >&2; exit 1; } ;;
+  *) echo "Unknown OTA layout: $HOUZZKIT_OTA_LAYOUT" >&2; exit 1 ;;
+esac
 [[ "$ota_baseline" == 0 || "$ota_baseline" == 1 ]] || exit 1
 if [[ "$ota_baseline" == 1 ]]; then
   export HOUZZKIT_FIXED_GPT=1
@@ -25,6 +31,10 @@ firmware_layout=rockchip-gpt-single-rootfs-v1
 if [[ "$ota_baseline" == 1 ]]; then
   partition_template="$chip/parameter-recovery-ota.txt"
   firmware_layout=rockchip-gpt-recovery-ota-v1
+  if [[ "$HOUZZKIT_OTA_LAYOUT" == directory ]]; then
+    partition_template="$chip/parameter-directory-ota.txt"
+    firmware_layout=rockchip-gpt-directory-ota-v2
+  fi
 fi
 userdata_uuid=9f1d6f04-1742-4c3f-aa9c-426bc7408fb7
 images="$sdk/device/rockchip/common/images"
@@ -220,7 +230,7 @@ sudo bash "$PWD/htool/install-rootfs.sh" "$rootfs_tree" \
   "$RUNNER_TEMP/htoold-arm64" "$RUNNER_TEMP/htoold-pam-arm64" fresh "$RUNNER_TEMP/htool-ota-arm64" "$storage_profile"
 
 # Verify runtime dependencies before sealing either rootfs.
-for executable in docker dockerd containerd findmnt lsblk getfacl ip ss python3 resolvectl zstd; do
+for executable in docker dockerd containerd findmnt lsblk getfacl ip ss python3 resolvectl zstd tar df du; do
   [[ -x "$rootfs_tree/usr/bin/$executable" ]] ||
     fail "Missing executable in $flavor rootfs: /usr/bin/$executable"
 done
@@ -234,9 +244,11 @@ sudo install -D -m 0755 "$PWD/.github/scripts/houzzkit-system-check" \
 sudo python3 "$rootfs_policy" "$rootfs_tree" "$flavor"
 if [[ "$HOUZZKIT_FIXED_GPT" == 1 ]]; then
   # The USB image initializes userdata once. OTA only carries boot and rootfs.
-  export HOUZZKIT_USERDATA_IMAGE="$RUNNER_TEMP/houzzkit-userdata.img"
-  mke2fs -q -t ext4 -F -m 0 -U "$userdata_uuid" -L houzzkit-data "$HOUZZKIT_USERDATA_IMAGE" 64M
-  e2fsck -fn "$HOUZZKIT_USERDATA_IMAGE"
+  if [[ "$HOUZZKIT_OTA_LAYOUT" != directory ]]; then
+    export HOUZZKIT_USERDATA_IMAGE="$RUNNER_TEMP/houzzkit-userdata.img"
+    mke2fs -q -t ext4 -F -m 0 -U "$userdata_uuid" -L houzzkit-data "$HOUZZKIT_USERDATA_IMAGE" 64M
+    e2fsck -fn "$HOUZZKIT_USERDATA_IMAGE"
+  fi
   sudo install -d -m 0755 "$rootfs_tree/userdata"
   sudo python3 - "$rootfs_tree/etc/docker/daemon.json" <<'PY_USERDATA'
 import json
@@ -273,8 +285,15 @@ EOF
 ExecStart=
 ExecStart=/usr/local/libexec/houzzkit-containerd --root /userdata/containerd
 EOF
-  printf '\nUUID=%s /userdata ext4 defaults,nodev,nosuid,x-systemd.growfs 0 2\n' "$userdata_uuid" |
-    sudo tee -a "$rootfs_tree/etc/fstab" >/dev/null
+  if [[ "$HOUZZKIT_OTA_LAYOUT" == directory ]]; then
+    sudo sed -i -E '/^[[:space:]]*[^#[:space:]]+[[:space:]]+\/[[:space:]]/d' "$rootfs_tree/etc/fstab"
+    printf '[Unit]\nAfter=systemd-remount-fs.service\n\n[Service]\nExecStart=\nExecStart=/usr/lib/systemd/systemd-growfs /run/houzzkit/sysroot\n' |
+      sudo tee -a "$rootfs_tree/usr/lib/systemd/system/systemd-growfs-root.service.d/10-houzzkit.conf" >/dev/null
+    sudo systemctl --root="$rootfs_tree" add-wants local-fs.target systemd-growfs-root.service
+  else
+    printf '\nUUID=%s /userdata ext4 defaults,nodev,nosuid,x-systemd.growfs 0 2\n' "$userdata_uuid" |
+      sudo tee -a "$rootfs_tree/etc/fstab" >/dev/null
+  fi
 fi
 
 if [[ "$ota_baseline" == 1 ]]; then
@@ -333,6 +352,56 @@ PY_NETWORK_DEFAULTS
   sudo systemctl --root="$rootfs_tree" enable ssh.service htool-ota-confirm.timer htool-ota-trial-deadline.timer
 fi
 
+packed_tree="$rootfs_tree"
+image_prefix=
+if [[ "$HOUZZKIT_OTA_LAYOUT" == directory ]]; then
+  sudo dpkg-query --admindir="$rootfs_tree/var/lib/dpkg" -W -f='${Package} ${db:Status-Status}\n' |
+    awk '$2 == "installed" {print $1}' | sort -u |
+    sudo tee "$rootfs_tree/etc/htool/ota-stock-packages" >/dev/null
+  output=$(mktemp -d "$RUNNER_TEMP/f1-directory.XXXXXXXX")
+  packed_tree=$(mktemp -d "$(dirname "$rootfs_tree")/.f1-sysroot.XXXXXXXX")
+  sudo chown 0:0 "$packed_tree"
+  sudo chmod 0755 "$packed_tree"
+  image_prefix="/deployments/$sequence"
+  boot_tree="$output/boot"
+  boot_deployment="$boot_tree$image_prefix"
+  sudo install -d -m 0755 "$packed_tree$image_prefix" "$packed_tree/userdata"
+  sudo install -d -m 0755 "$rootfs_tree"/{boot,run,proc,sys,dev,userdata}
+  sudo cp -al "$rootfs_tree/." "$packed_tree$image_prefix/"
+  mkdir -p "$boot_deployment"
+  install -m 0644 "$sdk/kernel/extboot/Image-$kernel_release" "$boot_deployment/Image"
+  install -m 0644 "$sdk/kernel/extboot/rk-kernel.dtb" "$boot_deployment/board.dtb"
+  install -m 0644 "$HOUZZKIT_OTA_RECOVERY_RAMDISK" "$boot_deployment/initrd"
+  cat > "$boot_deployment/extlinux.conf" <<EOF_BOOT
+default houzzkit
+label houzzkit
+  kernel $image_prefix/Image
+  fdt $image_prefix/board.dtb
+  initrd $image_prefix/initrd
+  append rw console=tty0 console=ttyFIQ0,1500000n8 houzzkit.deployment=$sequence
+EOF_BOOT
+  sudo chown -R 0:0 "$boot_tree"
+  export HOUZZKIT_DIRECTORY_BOOT_IMAGE="$output/boot.img"
+  # Keep this filesystem compatible with the BSP's U-Boot ext4 reader.
+  mke2fs -q -t ext4 -F -m 0 -O ^64bit,^metadata_csum -L boot -d "$boot_tree" "$HOUZZKIT_DIRECTORY_BOOT_IMAGE" 128M
+  e2fsck -fn "$HOUZZKIT_DIRECTORY_BOOT_IMAGE"
+  boot_tar="$output/boot.tar"
+  root_tar="$output/rootfs.tar"
+  tar --format=pax --numeric-owner -C "$boot_deployment" -cf "$boot_tar" .
+  sudo tar --format=pax --numeric-owner --xattrs --xattrs-include='*' --acls --one-file-system \
+    -C "$packed_tree$image_prefix" -cf "$root_tar" .
+  sudo chown "$(id -u):$(id -g)" "$root_tar"
+  count=$(sudo find "$packed_tree$image_prefix" -xdev -printf '.' | wc -c)
+  root_budget=$(( $(stat -c %s "$root_tar") + count * 4096 ))
+  boot_size=$(stat -c %s "$boot_tar")
+  (( boot_size * 2 + 16 * 1024 * 1024 < 128 * 1024 * 1024 )) ||
+    fail "Boot filesystem cannot hold two generated deployment boot sets"
+  "$RUNNER_TEMP/htool-ota-host" pack -dir "$RUNNER_TEMP/ota" -metadata "$RUNNER_TEMP/houzzkit-firmware.json" \
+    -boot "$boot_tar" -rootfs "$root_tar" -sequence "$sequence" -minimum-recovery 2 -recovery-protocol 2 \
+    -control-protocol 2 -data-schema 2 -deployment-bytes "$root_budget" -deployment-inodes "$count"
+  rm -f "$boot_tar" "$root_tar"
+fi
+
 # Size from allocated blocks, with space for the ext4 journal and inode tables.
 read -r used_mib _ < <(sudo du -sm "$rootfs_tree")
 rootfs_headroom_mib=256
@@ -341,17 +410,25 @@ if [[ "$ota_baseline" == 1 ]]; then
   rootfs_headroom_mib=512
 fi
 rootfs_mib=$((used_mib + used_mib / 5 + rootfs_headroom_mib))
-read -r rootfs_sectors rootfs_start <<< "$(rootfs_partition "$partition_template")"
+if [[ "$HOUZZKIT_OTA_LAYOUT" == directory ]]; then
+  rootfs_start=$(sed -nE 's/.*,-@(0x[[:xdigit:]]+)\(rootfs:grow\).*/\1/p' "$partition_template")
+  rootfs_sectors=0x03000000
+else
+  read -r rootfs_sectors rootfs_start <<< "$(rootfs_partition "$partition_template")"
+fi
 [[ "$rootfs_sectors" =~ ^0x[0-9a-fA-F]+$ && "$rootfs_start" =~ ^0x[0-9a-fA-F]+$ ]] ||
   fail "Cannot determine rootfs partition size and start from $partition_template"
 ((rootfs_mib * 2048 <= rootfs_sectors)) ||
   fail "$flavor rootfs image needs ${rootfs_mib} MiB, partition allows $((rootfs_sectors / 2048)) MiB"
 printf 'firmware: flavor=%s stage=pack-rootfs source_mib=%s image_mib=%s partition_mib=%s\n' \
   "$flavor" "$used_mib" "$rootfs_mib" "$((rootfs_sectors / 2048))"
-sudo mke2fs -q -t ext4 -F -m 0 -d "$rootfs_tree" "$rootfs_image" "${rootfs_mib}M"
+sudo mke2fs -q -t ext4 -F -m 0 -d "$packed_tree" "$rootfs_image" "${rootfs_mib}M"
 sudo chown "$(id -u):$(id -g)" "$rootfs_image"
 e2fsck -fn "$rootfs_image"
-sudo python3 "$rootfs_policy" "$rootfs_tree" "$flavor" --verify-image "$rootfs_image"
+sudo python3 "$rootfs_policy" "$rootfs_tree" "$flavor" --verify-image "$rootfs_image" --image-prefix "$image_prefix"
+if [[ "$HOUZZKIT_OTA_LAYOUT" == directory ]]; then
+  sudo rm -rf -- "$packed_tree"
+fi
 LC_ALL=C dumpe2fs -h "$rootfs_image" |
   awk '/^(Block size|Block count|Free blocks|Inode count|Free inodes):/ {print}'
 if [[ "$ota_baseline" == 1 ]]; then
@@ -387,19 +464,28 @@ fi
     printf '%s  %s\n' "$fixed_gpt_checksum" "$packed_parameter" | sha256sum --check --status ||
       fail "Rockchip packaging changed the fixed GPT template"
   fi
-  read -r packed_sectors packed_start <<< "$(rootfs_partition "$packed_parameter")"
-  userdata_start=$(sed -nE 's/.*,-@(0x[[:xdigit:]]+)\(userdata:grow\).*/\1/p' "$packed_parameter")
-  [[ "$packed_sectors" =~ ^0x[0-9a-fA-F]+$ && "$packed_start" =~ ^0x[0-9a-fA-F]+$ &&
-     "$userdata_start" =~ ^0x[0-9a-fA-F]+$ ]] ||
-    fail "Cannot parse the packed rootfs and userdata partition boundaries"
-  packed_uuid=$(sed -n 's/^uuid:rootfs=//p' "$packed_parameter")
-  image_bytes=$(stat -c %s "$rootfs_image")
-  [[ "${packed_uuid,,}" == "${root_partuuid,,}" ]] &&
-    ((packed_start == rootfs_start && packed_sectors * 512 >= image_bytes &&
-      packed_start + packed_sectors <= userdata_start)) ||
-    fail "Packed partition table changed the rootfs identity, truncates the image, or has an incorrect userdata boundary"
-  printf 'firmware: flavor=%s stage=verify-pack rootfs_start=%s rootfs_sectors=%s userdata_start=%s\n' \
-    "$flavor" "$packed_start" "$packed_sectors" "$userdata_start"
+  if [[ "$HOUZZKIT_OTA_LAYOUT" != directory ]]; then
+    read -r packed_sectors packed_start <<< "$(rootfs_partition "$packed_parameter")"
+    userdata_start=$(sed -nE 's/.*,-@(0x[[:xdigit:]]+)\(userdata:grow\).*/\1/p' "$packed_parameter")
+    [[ "$packed_sectors" =~ ^0x[0-9a-fA-F]+$ && "$packed_start" =~ ^0x[0-9a-fA-F]+$ &&
+       "$userdata_start" =~ ^0x[0-9a-fA-F]+$ ]] ||
+      fail "Cannot parse the packed rootfs and userdata partition boundaries"
+    packed_uuid=$(sed -n 's/^uuid:rootfs=//p' "$packed_parameter")
+    image_bytes=$(stat -c %s "$rootfs_image")
+    [[ "${packed_uuid,,}" == "${root_partuuid,,}" ]] &&
+      ((packed_start == rootfs_start && packed_sectors * 512 >= image_bytes &&
+        packed_start + packed_sectors <= userdata_start)) ||
+      fail "Packed partition table changed the rootfs identity, truncates the image, or has an incorrect userdata boundary"
+    printf 'firmware: flavor=%s stage=verify-pack rootfs_start=%s rootfs_sectors=%s userdata_start=%s\n' \
+      "$flavor" "$packed_start" "$packed_sectors" "$userdata_start"
+  else
+    for config in PARTITION_UUIDS CMD_PXE CMD_FS_GENERIC CMD_EXT4; do
+      grep -qx "CONFIG_$config=y" u-boot/.config || fail "Missing directory OTA U-Boot feature: $config"
+    done
+    [[ "$pack_dir/boot.img" -ef "$HOUZZKIT_DIRECTORY_BOOT_IMAGE" ]] ||
+      fail "Rockchip packaging selected a different deployment boot filesystem"
+    [[ ! -e "$pack_dir/userdata.img" ]] || fail "Directory OTA must not ship a separate userdata image"
+  fi
 
   manifest="$pack_dir/package-file"
   require_file "$manifest"
@@ -411,7 +497,7 @@ fi
     grep -qx 'CONFIG_HOUZZKIT_F1_OTA_BOOT=y' u-boot/.config ||
       fail "OTA USB package uses U-Boot without persistent boot control"
   fi
-  if [[ "$HOUZZKIT_FIXED_GPT" == 1 ]]; then
+  if [[ "$HOUZZKIT_FIXED_GPT" == 1 && "$HOUZZKIT_OTA_LAYOUT" != directory ]]; then
     [[ "$pack_dir/userdata.img" -ef "$HOUZZKIT_USERDATA_IMAGE" ]] ||
       fail "Rockchip packaging selected different userdata bytes"
     awk '$1 == "userdata" && $2 == "userdata.img" { found = 1 } END { exit !found }' "$manifest" ||

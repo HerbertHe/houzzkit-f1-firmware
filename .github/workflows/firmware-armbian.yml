@@ -41,6 +41,15 @@ on:
       - '.github/workflows/firmware-build.yml'
       - '.github/workflows/firmware-release.yml'
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish this tested build after the repository release gate opens
+        type: boolean
+        default: false
+      validation_sequence:
+        description: Directory OTA validation sequence suffix (0 uses no suffix)
+        type: number
+        default: 0
 
 permissions:
   contents: read
@@ -58,6 +67,8 @@ jobs:
     uses: ./.github/workflows/firmware-version.yml
     with:
       source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
+      publish: ${{ vars.HOUZZKIT_DIRECTORY_RELEASE_APPROVED == 'true' && (github.event_name != 'workflow_dispatch' || inputs.publish) }}
+      validation_sequence: ${{ inputs.validation_sequence || 0 }}
       flavor: armbian
 
   build:
@@ -70,6 +81,7 @@ jobs:
 
   release:
     needs: [version, build]
+    if: needs.version.outputs.publish == 'true'
     permissions:
       contents: write
     uses: ./.github/workflows/firmware-release.yml

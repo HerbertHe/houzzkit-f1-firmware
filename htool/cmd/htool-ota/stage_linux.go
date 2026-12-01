@@ -19,6 +19,7 @@ import (
 )
 
 const stagingPath = "/userdata/.houzzkit-ota-stage"
+const stagingInitializer = stagingPath + ".initializing"
 const stagingMarker = ".houzzkit-stage"
 const stagingMarkerText = "houzzkit-recovery-ota-v1\n"
 const readyName = "stage-ready.json"
@@ -69,6 +70,9 @@ func ownedStage() error {
 		return err
 	}
 	marker := filepath.Join(stagingPath, stagingMarker)
+	if _, err := os.Lstat(marker); err != nil {
+		return err
+	}
 	if err := trustedFile(marker, true); err != nil {
 		return err
 	}
@@ -89,6 +93,10 @@ func ownedStage() error {
 	if !pok || !cok || p.Dev != ch.Dev {
 		return errors.New("OTA staging is not on registered userdata")
 	}
+	return checkStageMounts(stagingPath)
+}
+
+func checkStageMounts(path string) error {
 	// Reject bind mounts as well as nested filesystems before cleanup or writing.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -97,30 +105,81 @@ func ownedStage() error {
 		return err
 	}
 	for _, m := range mounts {
-		if m.Target == stagingPath || strings.HasPrefix(m.Target, stagingPath+"/") {
+		if m.Target == path || strings.HasPrefix(m.Target, path+"/") {
 			return errors.New("OTA staging contains a separate mount")
 		}
 	}
 	return nil
 }
 
-func prepareStage(raw []byte) error {
-	if err := os.Mkdir(stagingPath, 0700); err == nil {
-		if err := writeExclusive(filepath.Join(stagingPath, stagingMarker), []byte(stagingMarkerText)); err != nil {
-			_ = os.Remove(stagingPath)
-			return err
-		}
-		if err := writeExclusive(filepath.Join(stagingPath, manifestName), raw); err != nil {
-			return errors.Join(err, removeStage())
-		}
-		return errors.Join(syncDir(stagingPath), syncDir(userdataPath))
-	} else if !errors.Is(err, os.ErrExist) {
+func removeStageInitializer() error {
+	if err := privateRootDirectory(stagingInitializer); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
 		return err
 	}
-	if err := ownedStage(); err != nil {
+	if err := checkStageMounts(stagingInitializer); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(stagingInitializer)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || (entry.Name() != stagingMarker && entry.Name() != manifestName) {
+			return fmt.Errorf("unexpected OTA initializer file: %s", entry.Name())
+		}
+	}
+	for _, entry := range entries {
+		if err := os.Remove(filepath.Join(stagingInitializer, entry.Name())); err != nil {
+			return err
+		}
+	}
+	if err := os.Remove(stagingInitializer); err != nil {
+		return err
+	}
+	return syncDir(userdataPath)
+}
+
+func initializeStage(raw []byte) error {
+	if err := os.Mkdir(stagingInitializer, 0700); err != nil {
+		return err
+	}
+	if err := writeExclusive(filepath.Join(stagingInitializer, stagingMarker), []byte(stagingMarkerText)); err != nil {
+		return errors.Join(err, removeStageInitializer())
+	}
+	if err := writeExclusive(filepath.Join(stagingInitializer, manifestName), raw); err != nil {
+		return errors.Join(err, removeStageInitializer())
+	}
+	if err := syncDir(stagingInitializer); err != nil {
+		return errors.Join(err, removeStageInitializer())
+	}
+	if err := os.Rename(stagingInitializer, stagingPath); err != nil {
+		return errors.Join(err, removeStageInitializer())
+	}
+	return syncDir(userdataPath)
+}
+
+func prepareStage(raw []byte, checkSpace func(uint64) error) error {
+	if err := removeStageInitializer(); err != nil {
 		return err
 	}
 	path := filepath.Join(stagingPath, manifestName)
+	err := ownedStage()
+	if err == nil {
+		_, err = os.Lstat(path)
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		if err := removeStage(); err != nil {
+			return err
+		}
+		if err := checkSpace(0); err != nil {
+			return err
+		}
+		return initializeStage(raw)
+	} else if err != nil {
+		return err
+	}
 	if err := trustedFile(path, true); err != nil {
 		return err
 	}
@@ -212,16 +271,11 @@ func persistReady(m otabundle.Manifest, raw []byte, now time.Time) error {
 	return syncDir(stagingPath)
 }
 
-func stageDevice(m otabundle.Manifest, raw []byte, checkSpace func(uint64) error) error {
+func stageDevice(m otabundle.Manifest, raw []byte, checkSpace func(uint64) error, prepare func() error, source assetStager) error {
 	if err := protectedUserdata(); err != nil {
 		return err
 	}
-	if _, err := os.Lstat(stagingPath); errors.Is(err, os.ErrNotExist) {
-		if err := checkSpace(0); err != nil {
-			return err
-		}
-	}
-	if err := prepareStage(raw); err != nil {
+	if err := prepareStage(raw, checkSpace); err != nil {
 		return err
 	}
 	if err := ownedStage(); err != nil {
@@ -245,10 +299,20 @@ func stageDevice(m otabundle.Manifest, raw []byte, checkSpace func(uint64) error
 			nextReport = now.Add(time.Second)
 		}
 	}
-	if err := downloadAssets(ctx, client, stagingPath, m, checkSpace, progress, func() {
-		reportOTA(m.Version, "verifying", m.DownloadBytes, m.DownloadBytes)
-	}); err != nil {
+	verifying := func() { reportOTA(m.Version, "verifying", m.DownloadBytes, m.DownloadBytes) }
+	var err error
+	if source == nil {
+		err = downloadAssets(ctx, client, stagingPath, m, checkSpace, progress, verifying)
+	} else {
+		err = stageAssets(stagingPath, m, checkSpace, progress, verifying, source)
+	}
+	if err != nil {
 		return err
+	}
+	if prepare != nil {
+		if err := prepare(); err != nil {
+			return err
+		}
 	}
 	now := time.Now()
 	if err := refreshStageTimestamp(now); err != nil {
@@ -267,12 +331,9 @@ func discardDevice() error                { return devicePreflight("", "discard"
 func pruneDevice() error                  { return devicePreflight("", "prune") }
 
 func pruneStage(now time.Time) error {
-	if err := privateRootDirectory(stagingPath); errors.Is(err, os.ErrNotExist) {
-		return nil
+	if err := ownedStage(); errors.Is(err, os.ErrNotExist) {
+		return removeStage()
 	} else if err != nil {
-		return err
-	}
-	if err := ownedStage(); err != nil {
 		return err
 	}
 	info, err := os.Lstat(filepath.Join(stagingPath, stagingMarker))
@@ -287,6 +348,9 @@ func pruneStage(now time.Time) error {
 
 func removeStage() error {
 	if err := protectedUserdata(); err != nil {
+		return err
+	}
+	if err := removeStageInitializer(); err != nil {
 		return err
 	}
 	if err := privateRootDirectory(stagingPath); errors.Is(err, os.ErrNotExist) {

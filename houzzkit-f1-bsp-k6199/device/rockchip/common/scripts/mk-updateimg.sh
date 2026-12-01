@@ -202,7 +202,7 @@ build_updateimg()
 
 	# The fixed-layout USB image initializes userdata from the generated seed.
 	if [ "$TYPE" = update ] && [ "$HOUZZKIT_FIXED_GPT" = 1 ]; then
-		[ -s userdata.img ] || { echo "Fixed-layout USB image is missing userdata.img" >&2; exit 1; }
+		[ "${HOUZZKIT_OTA_LAYOUT:-partition}" = directory ] || [ -s userdata.img ] || { echo "Fixed-layout USB image is missing userdata.img" >&2; exit 1; }
 		gen_package_file "$TYPE" > package-file
 	elif [ "$PKG_FILE" ]; then
 		PKG_FILE="$CHIP_DIR/$PKG_FILE"

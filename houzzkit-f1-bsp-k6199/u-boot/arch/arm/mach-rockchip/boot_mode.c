@@ -250,8 +250,18 @@ int rockchip_get_boot_mode(void)
 int setup_boot_mode(void)
 {
 	char env_preboot[256] = {0};
+	int mode = rockchip_get_boot_mode();
 
-	switch (rockchip_get_boot_mode()) {
+	switch (mode) {
+#ifdef CONFIG_HOUZZKIT_F1_OTA_BOOT
+	case BOOT_MODE_NORMAL:
+	case BOOT_MODE_RECOVERY: {
+		extern void houzzkit_ota_bootcmd(bool recovery);
+
+		houzzkit_ota_bootcmd(mode == BOOT_MODE_RECOVERY);
+		break;
+	}
+#endif
 	case BOOT_MODE_BOOTLOADER:
 		printf("enter fastboot!\n");
 #if defined(CONFIG_FASTBOOT_FLASH_MMC_DEV)

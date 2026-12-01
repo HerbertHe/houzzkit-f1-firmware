@@ -64,7 +64,7 @@ func prepareUserdataIdentity() error {
 		return err
 	}
 	root, data, err := resetFilesystem(mounts)
-	if err != nil || data.Target != "/userdata" || data.Source == root.Source {
+	if err != nil || data.Target != "/userdata" || data.Source == root.Source && !sharedDirectoryData(root, data) {
 		return errors.New("identity storage requires the separate local eMMC userdata filesystem")
 	}
 	web, err := user.Lookup("htool")

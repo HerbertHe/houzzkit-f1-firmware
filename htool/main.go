@@ -197,6 +197,12 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) == 3 && os.Args[1] == "prepare-directory-ota" {
+		if err := prepareDirectoryIdentity(os.Args[2]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) == 2 && (os.Args[1] == "capture-ota-identity" || os.Args[1] == "restore-ota-identity") {
 		if err := offlineOTAIdentity(os.Args[1] == "restore-ota-identity"); err != nil {
 			log.Fatal(err)

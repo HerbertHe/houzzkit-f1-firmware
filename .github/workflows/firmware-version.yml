@@ -9,7 +9,15 @@ on:
       flavor:
         required: true
         type: string
+      publish:
+        required: true
+        type: boolean
+      validation_sequence:
+        required: true
+        type: number
     outputs:
+      publish:
+        value: ${{ jobs.reserve.outputs.publish }}
       version:
         value: ${{ jobs.reserve.outputs.version }}
 
@@ -22,6 +30,7 @@ jobs:
       contents: write
     outputs:
       version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
     steps:
       - id: version
         shell: bash
@@ -30,21 +39,24 @@ jobs:
           GH_REPO: ${{ github.repository }}
           SOURCE_SHA: ${{ inputs.source_sha }}
           FLAVOR: ${{ inputs.flavor }}
-          CAN_PUBLISH: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
+          CAN_PUBLISH: ${{ inputs.publish && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')) }}
+          VALIDATION_SEQUENCE: ${{ inputs.validation_sequence }}
           TZ: Asia/Shanghai
         run: |
           [[ "$FLAVOR" == ubuntu || "$FLAVOR" == armbian ]]
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           prefix="houzzkit-firmware-$FLAVOR"
-          if [[ "$CAN_PUBLISH" != true ]]; then
-            printf 'version=%s-preview-%s\n' "$prefix" "$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          # The original run's creation time stays fixed across retries.
+          # The run creation time remains fixed across retries.
           created=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
           [[ "$created" == *T*Z ]]
           base="$prefix-$(date -d "$created" +%Y_%m_%d)"
+          if [[ "$CAN_PUBLISH" != true ]]; then
+            [[ "$VALIDATION_SEQUENCE" =~ ^(0|[1-9][0-9]{0,5})$ ]]
+            [[ "$VALIDATION_SEQUENCE" == 0 ]] || base="${base}_${VALIDATION_SEQUENCE}"
+            printf 'version=%s\npublish=false\n' "$base" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           owner="Firmware build run $GITHUB_RUN_ID"
 
           # Annotated tags tie the reservation to a run, even before a Release exists.
@@ -82,4 +94,4 @@ jobs:
               fi
             fi
           done
-          printf 'version=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+          printf 'version=%s\npublish=true\n' "$tag" >> "$GITHUB_OUTPUT"

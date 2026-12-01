@@ -12,6 +12,7 @@ from pathlib import Path
 PTP_HELPER = "/usr/lib/aarch64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-ptp-helper"
 APT_DIRS = ("/var/lib/apt/lists", "/var/cache/apt/archives")
 APT_PARTIALS = tuple(f"{directory}/partial" for directory in APT_DIRS)
+IMAGE_PREFIX = ""
 RESOLVER = "/run/systemd/resolve/stub-resolv.conf"
 BOARD_ETHERNET = {"eno1": "platform-fe2a0000.ethernet", "eno2": "platform-fe010000.ethernet"}
 NETWORK_CONFIGURATION = {
@@ -229,7 +230,7 @@ def expected_modes(root):
 
 def image_metadata(image, path):
     result = subprocess.run(
-        ["debugfs", "-R", f"stat {path}", str(image)],
+        ["debugfs", "-R", f"stat {IMAGE_PREFIX}{path}", str(image)],
         check=True, capture_output=True, text=True,
     )
     mode = re.search(r"\bMode:\s+([0-7]+)", result.stdout)
@@ -249,7 +250,7 @@ def verify_attribute(target, image, path, details, attribute):
             extracted = Path(stage) / "attribute"
             # Read without -r so debugfs exposes POSIX ACLs in the Linux xattr format.
             result = subprocess.run(
-                ["debugfs", "-R", f'ea_get -f "{extracted}" {path} {attribute}', str(image)],
+                ["debugfs", "-R", f'ea_get -f "{extracted}" {IMAGE_PREFIX}{path} {attribute}', str(image)],
                 check=True, capture_output=True,
             )
             if not extracted.is_file() or extracted.read_bytes() != os.getxattr(target, attribute):
@@ -276,15 +277,15 @@ def verify(root, flavor, image):
         configs[NM_BOARD_CONFIG] = NM_BOARD_POLICY
     for path, config in configs.items():
         packed = subprocess.run(
-            ["debugfs", "-R", f"cat {path}", str(image)],
+            ["debugfs", "-R", f"cat {IMAGE_PREFIX}{path}", str(image)],
             check=True, capture_output=True, text=True,
         )
         if packed.stdout != config:
             raise ValueError(f"{path}: board network configuration differs in the image")
     fixed_layout = root / "usr/lib/systemd/system/docker.service.d/20-houzzkit-userdata.conf"
-    if fixed_layout.is_file():
+    if fixed_layout.is_file() and not IMAGE_PREFIX:
         packed_fstab = subprocess.run(
-            ["debugfs", "-R", "cat /etc/fstab", str(image)],
+            ["debugfs", "-R", f"cat {IMAGE_PREFIX}/etc/fstab", str(image)],
             check=True, capture_output=True, text=True,
         ).stdout
         entries = [line.split() for line in packed_fstab.splitlines() if line.strip() and not line.lstrip().startswith("#")]
@@ -298,7 +299,7 @@ def verify(root, flavor, image):
         if metadata != (0, 0, 0o600):
             raise ValueError("packed Docker OTA baseline must be private to root")
         packed = subprocess.run(
-            ["debugfs", "-R", f"cat {docker_baseline}", str(image)],
+            ["debugfs", "-R", f"cat {IMAGE_PREFIX}{docker_baseline}", str(image)],
             check=True, capture_output=True, text=True,
         ).stdout
         if json.loads(packed) != json.loads((root / "etc/docker/daemon.json").read_text()):
@@ -359,7 +360,10 @@ def main():
     parser.add_argument("root", type=Path)
     parser.add_argument("flavor", choices=("ubuntu", "armbian"))
     parser.add_argument("--verify-image", type=Path)
+    parser.add_argument("--image-prefix", default="")
     args = parser.parse_args()
+    global IMAGE_PREFIX
+    IMAGE_PREFIX = args.image_prefix
     root = args.root.resolve()
     if root == Path("/") or not (root / "etc/passwd").is_file():
         parser.error("expected an offline rootfs")

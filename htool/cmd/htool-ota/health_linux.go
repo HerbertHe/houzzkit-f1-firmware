@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/fwcheck"
+	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/otabundle"
 	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/otarecovery"
 )
 
@@ -175,6 +176,29 @@ func readF1Layout(ctx context.Context, disk string) (deviceLayout, [4]string, er
 
 func normalOTALayout(ctx context.Context) (deviceLayout, [4]string, error) {
 	var none [4]string
+	seq, err := deploymentSequence()
+	if err != nil {
+		return deviceLayout{}, none, err
+	}
+	if seq != 0 {
+		disk, err := runningDirectoryDisk(ctx, seq)
+		if err != nil {
+			return deviceLayout{}, none, err
+		}
+		layout := deviceLayout{}
+		var geometry []error
+		for _, target := range []struct {
+			block blockDevice
+			part  *registeredPartition
+		}{
+			{disk.boot, &layout.Boot}, {disk.root, &layout.Rootfs}, {disk.control, &layout.BootControl},
+		} {
+			part, err := directoryPartition(target.block)
+			*target.part = part
+			geometry = append(geometry, err)
+		}
+		return layout, [4]string{diskNode(disk.boot), diskNode(disk.root), "", diskNode(disk.control)}, errors.Join(geometry...)
+	}
 	mounts, err := actualMounts(ctx)
 	if err != nil {
 		return deviceLayout{}, none, err
@@ -208,7 +232,7 @@ func runtimeAllowed() error {
 		return err
 	}
 	seq, err := fwcheck.ReleaseSequence(installed.Version, installed.Flavor)
-	if err != nil || installed.Layout != recoveryLayout || installed.Board != "houzzkit-force1" {
+	if err != nil || installed.Layout != recoveryLayout && installed.Layout != otabundle.DirectoryLayout || installed.Board != "houzzkit-force1" {
 		return errors.New("cannot identify the running OTA firmware")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -306,7 +330,7 @@ func confirmDevice() error {
 	if err := readTrustedJSON(firmwareMetadata, false, &installed); err != nil {
 		return err
 	}
-	if installed.Layout != recoveryLayout || installed.Board != "houzzkit-force1" {
+	if installed.Layout != recoveryLayout && installed.Layout != otabundle.DirectoryLayout || installed.Board != "houzzkit-force1" {
 		return errors.New("this device has no OTA baseline")
 	}
 	sequence, err := fwcheck.ReleaseSequence(installed.Version, installed.Flavor)
@@ -390,13 +414,17 @@ func confirmDevice() error {
 	if current.Phase != otarecovery.BootConfirmed || current.ConfirmedSequence != sequence {
 		return errors.New("running firmware has not reached confirmed OTA state")
 	}
-	if err := writeDeviceJSON(otaControl, controlStatus{Layout: installed.Layout, Protocol: 1, State: "confirmed",
+	protocol := uint64(1)
+	if installed.Layout == otabundle.DirectoryLayout {
+		protocol = 2
+	}
+	if err := writeDeviceJSON(otaControl, controlStatus{Layout: installed.Layout, Protocol: protocol, State: "confirmed",
 		ConfirmedSequence: sequence, ConfirmedVersion: installed.Version, SourceCommit: installed.SourceCommit}); err != nil {
 		return err
 	}
 	// Geometry is measured from this device, including variable-sized userdata.
 	layout.Device.Board, layout.Device.Flavor, layout.Device.Layout, layout.Device.Architecture = installed.Board, installed.Flavor, installed.Layout, "arm64"
-	layout.Device.RecoveryVersion, layout.Device.RecoveryProtocol, layout.Device.ControlProtocol, layout.Device.DataSchema = 1, 1, 1, 1
+	layout.Device.RecoveryVersion, layout.Device.RecoveryProtocol, layout.Device.ControlProtocol, layout.Device.DataSchema = protocol, protocol, protocol, protocol
 	layout.ReserveBytes = otaReserveBytes
 	if err := writeDeviceJSON(filepath.Join(provisionedOTA, "device.json"), layout); err != nil {
 		return err
@@ -484,7 +512,23 @@ func cleanCompletedTask(installed fwcheck.Metadata, current otarecovery.BootReco
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if task.Result != "handoff-interrupted" {
+	if installed.Layout == otabundle.DirectoryLayout {
+		disk, err := runningDirectoryDisk(context.Background(), current.ConfirmedSequence)
+		if err != nil {
+			return err
+		}
+		obsolete := task.Control.TrialSequence
+		if candidate {
+			obsolete = task.Control.ConfirmedSequence
+		}
+		if obsolete == 0 || obsolete == current.ConfirmedSequence {
+			return errors.New("refusing to remove active directory OTA deployment")
+		}
+		if err := removeCandidateDirectories(disk, obsolete, false); err != nil {
+			return err
+		}
+	}
+	if task.Result != "handoff-interrupted" || installed.Layout == otabundle.DirectoryLayout {
 		if err := removeStage(); err != nil {
 			return err
 		}
@@ -511,11 +555,20 @@ func trialDeadline() error {
 	// path only reads the control partition. U-Boot decides the next boot.
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	_, nodes, err := findOTALayout(ctx)
-	if err != nil {
+	disk, err := findDirectoryDisk(ctx)
+	var node string
+	if err == nil {
+		node = diskNode(disk.control)
+	} else if errors.Is(err, os.ErrNotExist) {
+		_, nodes, legacyErr := findOTALayout(ctx)
+		if legacyErr != nil {
+			return legacyErr
+		}
+		node = nodes[3]
+	} else {
 		return err
 	}
-	control, err := os.Open(nodes[3])
+	control, err := os.Open(node)
 	if err != nil {
 		return err
 	}

@@ -32,6 +32,7 @@ type factoryPlan struct {
 type resetMount struct {
 	Target, Source, Fstype string
 	Options                string `json:"fs-options"`
+	FSRoot                 string `json:"fsroot"`
 }
 
 var mmcPartition = regexp.MustCompile("^(/dev/(mmcblk[0-9]+)p[0-9]+)$")
@@ -109,7 +110,7 @@ func resetPending(path string) bool {
 }
 
 func readResetMounts(ctx context.Context, options ...string) ([]resetMount, error) {
-	args := append([]string{"--json", "--list", "-o", "TARGET,SOURCE,FSTYPE,FS-OPTIONS"}, options...)
+	args := append([]string{"--json", "--list", "-o", "TARGET,SOURCE,FSTYPE,FS-OPTIONS,FSROOT"}, options...)
 	data, err := exec.CommandContext(ctx, "/usr/bin/findmnt", args...).Output()
 	if err != nil {
 		return nil, errors.New("无法读取当前挂载")
@@ -135,6 +136,9 @@ func coveringMount(path string, mounts []resetMount) resetMount {
 
 func emmcDevice(m resetMount) string {
 	src := m.Source
+	if device, inside, ok := strings.Cut(src, "["); ok && inside == m.FSRoot+"]" {
+		src = device
+	}
 	if !mmcPartition.MatchString(src) && strings.HasPrefix(src, "/dev/") && !strings.Contains(src, "[") {
 		if resolved, err := filepath.EvalSymlinks(src); err == nil {
 			src = resolved
@@ -149,6 +153,18 @@ func emmcDevice(m resetMount) string {
 		return ""
 	}
 	return fields[2]
+}
+
+var deploymentMountRoot = regexp.MustCompile("^/deployments/[1-9][0-9]*$")
+
+func sharedDirectoryData(root, data resetMount) bool {
+	if !deploymentMountRoot.MatchString(root.FSRoot) || data.Target != "/userdata" || data.FSRoot != "/userdata" ||
+		root.Fstype != "ext4" || data.Fstype != "ext4" {
+		return false
+	}
+	rootDevice, _, _ := strings.Cut(root.Source, "[")
+	dataDevice, _, _ := strings.Cut(data.Source, "[")
+	return rootDevice == dataDevice
 }
 
 func resetFilesystem(mounts []resetMount) (root resetMount, userdata resetMount, err error) {
@@ -170,7 +186,8 @@ func resetFilesystem(mounts []resetMount) (root resetMount, userdata resetMount,
 	if disk == "" {
 		return root, userdata, errors.New("无法确认当前系统从本机 eMMC 启动")
 	}
-	if userdata.Target != "/userdata" || emmcDevice(userdata) != disk {
+	if userdata.Target != "/userdata" || emmcDevice(userdata) != disk ||
+		deploymentMountRoot.MatchString(root.FSRoot) && !sharedDirectoryData(root, userdata) {
 		userdata = resetMount{}
 	}
 	return root, userdata, nil

@@ -44,16 +44,16 @@ func (m *maintenance) otaProgress() otarecovery.Progress {
 		}
 	}
 	m.mu.Lock()
-	version, started, failure := m.otaDownload, m.otaDownloadStarted, m.otaDownloadFailure
+	version, started, failure, phase := m.otaDownload, m.otaDownloadStarted, m.otaDownloadFailure, m.otaOperationPhase
 	m.mu.Unlock()
 	if version != "" && (progress.Version != version || progress.Updated.Before(started)) {
-		return otarecovery.Progress{Version: version, Phase: "checking"}
+		return otarecovery.Progress{Version: version, Phase: phase}
 	}
 	if version == "" && failure.Phase != "" && !failure.Updated.Before(progress.Updated) {
 		return failure
 	}
 	switch progress.Phase {
-	case "checking", "downloading", "verifying", "install-check":
+	case "checking", "downloading", "verifying", "unpacking", "install-check":
 		bootID, _ := os.ReadFile("/proc/sys/kernel/random/boot_id")
 		if progress.BootID != strings.TrimSpace(string(bootID)) ||
 			progress.Process <= 0 || errors.Is(syscall.Kill(progress.Process, 0), syscall.ESRCH) {
@@ -132,6 +132,7 @@ func (m *maintenance) startOTADownload(w http.ResponseWriter, version string) {
 		return
 	}
 	m.otaDownload = version
+	m.otaOperationPhase = "checking"
 	m.otaDownloadStarted = time.Now().UTC()
 	m.otaDownloadFailure = otarecovery.Progress{}
 	m.mu.Unlock()
@@ -158,4 +159,43 @@ func (m *maintenance) startOTADownload(w http.ResponseWriter, version string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(map[string]string{"detail": "下载已交给设备后台。"})
+}
+
+func (m *maintenance) startDirectoryOTAInstall(w http.ResponseWriter, version string) {
+	if _, err := fwcheck.ReleaseSequence(version, readFirmwareMetadata().Flavor); err != nil {
+		maintenanceError(w, err)
+		return
+	}
+	m.mu.Lock()
+	if m.otaDownload != "" {
+		m.mu.Unlock()
+		maintenanceError(w, errors.New("固件更新任务正在处理"))
+		return
+	}
+	m.otaDownload = version
+	m.otaOperationPhase = "install-check"
+	m.otaDownloadStarted = time.Now().UTC()
+	m.otaDownloadFailure = otarecovery.Progress{}
+	m.mu.Unlock()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		output, err := exec.CommandContext(ctx, otaTool, "request-install", "-version", version).CombinedOutput()
+		detail := strings.TrimSpace(string(output))
+		m.mu.Lock()
+		m.otaDownload = ""
+		if err != nil {
+			if detail == "" {
+				detail = err.Error()
+			}
+			m.otaDownloadFailure = otarecovery.Progress{Version: version, Phase: "install-failed", Detail: scrubLog(detail), Updated: time.Now().UTC()}
+		}
+		m.mu.Unlock()
+		if err != nil {
+			m.logs.add("managed", "error", "ota-install", detail)
+		}
+	}()
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(map[string]any{"queued": true, "detail": "固件正准备安装，设备将在准备完成后自动重启。"})
 }

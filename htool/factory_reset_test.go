@@ -149,3 +149,19 @@ func TestFactoryResetPanelCleanupIsLimitedToManagedInstallation(t *testing.T) {
 		t.Fatalf("partial reset could not resume after unlinking the alias: %v", err)
 	}
 }
+
+func TestSharedDirectoryDataRequiresMatchingBackingFilesystem(t *testing.T) {
+	root := resetMount{Target: "/", Source: "/dev/mmcblk0p8[/deployments/7]", Fstype: "ext4", FSRoot: "/deployments/7"}
+	data := resetMount{Target: "/userdata", Source: "/dev/mmcblk0p8[/userdata]", Fstype: "ext4", FSRoot: "/userdata"}
+	if !sharedDirectoryData(root, data) {
+		t.Fatal("expected the shared userdata bind mount")
+	}
+	data.Source = "/dev/mmcblk0p9[/userdata]"
+	if sharedDirectoryData(root, data) {
+		t.Fatal("accepted a different block device")
+	}
+	data.Source, data.FSRoot = "/dev/mmcblk0p8[/other]", "/other"
+	if sharedDirectoryData(root, data) {
+		t.Fatal("accepted a different shared directory")
+	}
+}

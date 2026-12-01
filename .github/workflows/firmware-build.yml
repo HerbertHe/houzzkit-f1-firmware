@@ -46,7 +46,7 @@ jobs:
 
       - uses: actions/setup-go@v6
         with:
-          go-version: '1.27.4'
+          go-version: '1.26.4'
           cache: false
 
       - name: Build the ARM64 PAM helper
@@ -79,7 +79,8 @@ jobs:
       - name: Build and compress the flash image
         env:
           FLAVOR: ${{ inputs.flavor }}
-          HOUZZKIT_OTA_BASELINE: ${{ vars.HOUZZKIT_OTA_BASELINE || '1' }}
+          HOUZZKIT_OTA_BASELINE: '1'
+          HOUZZKIT_OTA_LAYOUT: directory
           FIRMWARE_VERSION: ${{ inputs.firmware_version }}
         run: bash .github/scripts/build-firmware.sh "$FLAVOR"
 

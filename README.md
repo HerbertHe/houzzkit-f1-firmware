@@ -164,20 +164,20 @@ Ubuntu 和 Armbian 均预装 Docker 和 Compose v2，1Panel 由用户自行安�
 
 ### 固件更新与 OTA
 
-当前 Ubuntu 和 Armbian 固件通过 USB 整包安装或升级。工作台会按本机发行版检查正式 Release，显示版本和 USB 下载链接。
+首次安装 OTA 固件时，请按上面的刷机指引，用 USB 刷入对应发行版的整包。**整包刷机会清除设备原有数据。** 刷入首版并完成工作台初始化后，后续版本可在工作台的 **固件更新** 中安装。工作台按本机发行版、板型和磁盘布局检查正式 Release。
 
-固定 GPT 配置会在全新 USB 安装时初始化独立的 eMMC `userdata`，并将首启状态、系统身份检查点、用户家目录、SSH/HTTPS 密钥、Zigbee 映射及 Docker 和 containerd 数据放入该分区。`/srv` 和 `/opt/1panel` 仍使用原访问路径，底层数据保存在 `userdata`。Ubuntu 和 Armbian 的默认构建同时打包专用控制分区、独立 Recovery 和试启动确认服务。旧 USB 布局的设备需通过 USB 刷入这一基线，才能在工作台安装后续同发行版的 OTA。 支持新版固件检查逻辑的设备会在工作台显示 USB 下载入口。手动进入 Recovery 且没有 OTA 任务时，设备进入 Rockchip USB Loader，可使用README 中的刷机工具接管，或断电后重新开机。
+两种固件均使用同一个 eMMC ext4 文件系统存放系统部署和 `/userdata`。OTA 先检查可用空间和 inode，再下载、校验并解包候选部署。试启动通过管理网络、HTTPS、SSH 和容器运行时检查后才确认。确认后清理旧部署及下载文件，失败时启动上一版并清理候选部署。升级期间工作台显示进度，设备重启后页面自动重连。
 
-工作台已支持具备 Recovery OTA 配置的设备进行空间预检、下载续传和暂存清理。清单来自固定 GitHub 仓库的正式 Release，分卷和镜像均做 SHA-256 校验。具备此配置的设备可在工作台确认安装并重启，Recovery 写盘后由正常系统确认试启动。试启动通过工作台 HTTPS、SSH 监听、管理网络和容器运行时配置及挂载检查后才确认。确认记录写入后才启动 Docker 和 containerd。若容器的数据或 Compose 文件仍在待覆盖的根分区，OTA 会在预检中列出相关路径并暂停。工作台会推送检查、下载字节数、校验和重启状态。用户可离开页面，下载继续在后台进行。升级时设备会自动重启，已打开的工作台会自动重连。重新登录后可查看确认或回滚结果。后续 OTA 保留 userdata 中的数据和设备凭据，并恢复支持的 Docker 镜像源、代理、DNS、地址池与日志选项。试启动会复核升级前存在的管理地址、默认路由和可用 DNS。首刷和 OTA 刷入的 ext4 根文件系统在启动时扩到固定 GPT 根分区的边界。手动安装的 APT 软件和其他未受管的根分区配置需在升级后恢复。兼容的 1Panel v2 ARM64 原生安装可随 OTA 恢复原版本的程序和服务。程序恢复完成后沿用原有面板数据及服务启用状态。工作台显示兼容性和恢复结果，也可单独重试。恢复出厂的预览会列出受管 1Panel 的安装和数据清理范围，完成后可用官方安装器重新安装。OTA 发现自定义宿主机防火墙配置或正在运行的受检防火墙服务时会暂停，并指出具体配置或服务。OTA 下载前会报告受管账号和网络配置问题。Recovery 保留对 Netplan、systemd-networkd 和 systemd-resolved 配置的修改，试启动核对原有管理网口地址。维护日志和最近三次硬件启动报告会跨 OTA 保留。Ubuntu 与 Armbian 成品的 USB 首刷、在线安装及断电回滚需在 F1 上实测。 [固件更新与回滚方案](docs/firmware-update-rollback.md)
+同布局 OTA 保留 root 和用户凭据、设备密钥、家目录、受管网络配置及 Docker 持久数据。升级前会列出需要调整的容器挂载、Compose 文件和宿主配置。手动安装的 APT 软件需在升级后重新安装。符合兼容条件的 1Panel v2 ARM64 原生安装沿用原有面板数据及服务状态。 [目录 OTA 使用与验收](docs/directory-ota.md)
 
 ### GitHub Actions
 
 - **Ubuntu** 使用仓库中的 Ubuntu 24.04 ARM64 根文件树。**Armbian** 则由固定版本的官方 Build Framework 生成 Noble ARM64 Minimal 用户态，然后加入 F1 的固件文件、首启配置和相匹配的 BSP 内核模块。
 - 共享构建使用 F1 BSP 生成 boot、Recovery、U-Boot、分区表和 Rockchip `update.img`。两种固件共享包清单、镜像头、压缩校验和发布逻辑。
 - 推送到 `main` 或更新目标为 `main` 的 PR 时，某发行版的 rootfs、构建脚本或专属工作流改动触发对应构建。共享 BSP、htool 和共享工作流改动触发两种构建。只改根 README、`docs/` 或版权文件会跳过，`main` 也可手动触发。
-- `main` 是正式发布分支。推送触发的固件构建成功后自动发布正式版，变更记录按提交到 `main` 的北京时间日期归档。同仓库 PR 发布预发行版，Fork PR 可下载 Actions 构建产物。两种固件分别按工作流启动时的北京时间编号，同仓库 PR 和正式版共用当日序号。重跑同一工作流沿用原编号，镜像内的 `/etc/houzzkit-firmware.json` 与 Release 中的版本记录一致。历史版本仍可按原名称下载。以 Armbian 为例，当天第一个是 `houzzkit-firmware-armbian-2026_11_26`，第二个加 `_1`。
+- `main` 是正式发布分支。首发验收通过并启用 `HOUZZKIT_DIRECTORY_RELEASE_APPROVED=true` 后，推送触发的成功构建自动发布正式版。首次发布也可在 `main` 手动触发并选择 `publish`。放行前的构建以及未选择 `publish` 的手动构建只上传 Actions 产物。变更记录按提交到 `main` 的北京时间日期归档。同仓库 PR 发布预发行版，Fork PR 可下载 Actions 构建产物。两种固件分别按工作流启动时的北京时间编号，同仓库 PR 和正式版共用当日序号。重跑同一工作流沿用原编号，镜像内的 `/etc/houzzkit-firmware.json` 与 Release 中的版本记录一致。历史版本仍可按原名称下载。以 Armbian 为例，当天第一个是 `houzzkit-firmware-armbian-2026_11_26`，第二个加 `_1`。
 
-- 镜像版本记录包含 GitHub Actions 运行编号、实际打包的 BSP 内核版本、分区布局标识和分区模板的 SHA-256。当前布局标识为 `rockchip-gpt-single-rootfs-v1`。打包按镜像大小调整分区时，模板校验值仍标识构建输入。
+- 镜像版本记录包含 GitHub Actions 运行编号、实际打包的 BSP 内核版本、分区布局标识和分区模板的 SHA-256。首发布局标识为 `rockchip-gpt-directory-ota-v2`，模板校验值标识打包使用的分区模板。
 - Ubuntu 和 Armbian 可并行构建与发布正式版。请在 Releases 中按设备当前发行版下载。GitHub 的 Latest 仅用于仓库页面展示，标记更新失败只产生告警。标记按日期和数字序号选出，两种固件同一天同序号时优先 Armbian。工作台按设备发行版选择具体版本及下载文件。
 
 ## APT 软件源

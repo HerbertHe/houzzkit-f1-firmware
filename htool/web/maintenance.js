@@ -80,7 +80,7 @@
   const otaProgressDiscovery = byId("ota-progress-discovery");
   const otaWatchKey = "htool-ota-watch";
   const otaActive = new Set([
-    "checking", "downloading", "verifying", "install-check", "shutting-down", "pending",
+    "checking", "downloading", "verifying", "unpacking", "install-check", "shutting-down", "pending",
     "recovery-check", "backing-up", "writing", "rebooting", "validating",
     "rolling-back", "rebooting-rollback", "cleaning",
   ]);
@@ -88,6 +88,7 @@
     checking: "正在检查固件、设备和可用空间。",
     downloading: "设备正在下载固件，可以离开此页。",
     verifying: "下载已完成，正在校验固件。",
+    unpacking: "正在解包候选系统，当前系统可继续使用。",
     checked: "升级预检已通过。",
     staged: "固件已下载并校验，可以安装。",
     "check-failed": "升级预检未通过。",
@@ -210,6 +211,24 @@
     let panelNotice = "";
     const panelStatus = byId("ota-panel-status");
     const retryPanel = byId("ota-retry-panel");
+    const usageButton = byId("ota-usage-refresh");
+    const usage = byId("ota-usage");
+    const aptNotice = byId("ota-manual-packages");
+    const mib = (bytes) => (bytes / 1048576).toFixed(1) + " MiB";
+    usageButton.addEventListener("click", async () => {
+      usageButton.disabled = true;
+      usage.hidden = false;
+      usage.textContent = "正在统计空间…";
+      try {
+        const data = await request(root + "?usage=1");
+        usage.textContent = "可用 " + mib(data.free) + " · 系统部署 " + mib(data.deployments) +
+          " · 用户数据 " + mib(data.userdata) + " · OTA 暂存 " + mib(data.stage);
+      } catch (error) {
+        usage.textContent = error.message;
+      } finally {
+        usageButton.disabled = false;
+      }
+    });
 
     function updateButtons() {
       const hasVersion = Boolean(candidate.dataset.otaVersion);
@@ -238,13 +257,13 @@
           headers: password ? {"X-Htool-Password": encodeURIComponent(password)} : {},
         });
         if (action === "preflight" && lastOTA.phase === "checking") renderOTA({version, phase: "checked"});
-        if (action === "install" && (lastOTA.version !== version ||
+        if (action === "install" && !result.queued && (lastOTA.version !== version ||
             ["idle", "staged", "checked", "install-check", "install-failed"].includes(lastOTA.phase))) {
           pending = true;
           renderOTA({version, phase: "shutting-down"});
         }
         if (action === "discard") stagedVersion = "";
-        feedback.textContent = done;
+        feedback.textContent = result.queued ? "安装请求已提交。" : done;
         detail.textContent = result.detail || "";
         detail.hidden = !detail.textContent;
       } catch (error) {
@@ -290,6 +309,12 @@
     function loadOTAStatus() {
       return request(root).then((result) => {
         provisioned = result.provisioned;
+        usageButton.hidden = !result.directory;
+        const packages = result.manualPackages || [];
+        aptNotice.hidden = !packages.length && !result.manualPackagesUnavailable;
+        aptNotice.textContent = result.manualPackagesUnavailable ?
+          "暂时无法列出用户自行安装的 APT 软件。更新后可能需要重新安装。" :
+          (packages.length ? "更新后需要重新安装的 APT 软件：" + packages.join("、") : "");
         stagedVersion = result.stagedVersion || "";
         pending = Boolean(result.pending);
         feedback.textContent = provisioned ? "发布包含 OTA 包时，可检查空间并下载。" :

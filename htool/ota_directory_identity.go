@@ -1,0 +1,89 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+)
+
+func prepareDirectoryIdentity(value string) error {
+	seq, err := strconv.ParseUint(value, 10, 64)
+	if err != nil || seq == 0 || value != strconv.FormatUint(seq, 10) || os.Geteuid() != 0 {
+		return errors.New("invalid directory OTA preparation request")
+	}
+	root := filepath.Join("/run/houzzkit/sysroot/deployments", ".candidate-"+value)
+	etc := filepath.Join(root, "etc")
+	resolved, err := filepath.EvalSymlinks(etc)
+	if err != nil || resolved != etc {
+		return errors.New("unsafe directory OTA preparation target")
+	}
+	accountDir := filepath.Join(sharedIdentityRoot, "accounts")
+	guard := filepath.Join(accountDir, "initialized.json")
+	machine := filepath.Join(accountDir, "machine-id")
+	for _, path := range []string{guard, machine} {
+		if err := trustedIdentityRecord(path, true); err != nil {
+			return err
+		}
+	}
+	state, err := readJournal(guard)
+	if err != nil || !state.Complete {
+		return errors.New("directory OTA requires completed account setup")
+	}
+	machineID, err := os.ReadFile(machine)
+	if err != nil || !validMachineID(machineID) {
+		return errors.New("cannot verify persistent machine ID")
+	}
+	network, err := networkChanges("/etc")
+	if err != nil {
+		return err
+	}
+	docker, err := dockerOTAChanges("/etc")
+	if err != nil {
+		return err
+	}
+	for _, db := range otaDatabases {
+		if err := trustedIdentityRecord(filepath.Join(etc, db.name), false); err != nil {
+			return err
+		}
+	}
+	accounts, err := inspectOTAAccounts("/etc", state.Username)
+	if err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp(filepath.Dir(otaDockerCheckpoint), ".identity-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	for _, item := range []struct {
+		path string
+		data any
+	}{
+		{filepath.Join(dir, "accounts.json"), accounts},
+		{filepath.Join(dir, "network.json"), network},
+		{otaDockerCheckpoint, docker},
+	} {
+		raw, err := json.Marshal(item.data)
+		if err != nil {
+			return err
+		}
+		if err := atomicWrite(item.path, raw); err != nil {
+			return err
+		}
+	}
+	if err := restoreSetupAccounts(etc, filepath.Join(dir, "accounts.json"), machineID, state.Username); err != nil {
+		return err
+	}
+	if err := restoreOTANetwork(etc, filepath.Join(dir, "network.json")); err != nil {
+		return err
+	}
+	if err := restoreDockerOTASettings(etc); err != nil {
+		return err
+	}
+	if err := captureOTAPanel("/"); err != nil {
+		return err
+	}
+	return restoreOTAPanel(root)
+}

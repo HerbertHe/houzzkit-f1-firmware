@@ -76,33 +76,31 @@ func TestCheckKeepsReleaseLinkWhenPartsOrLayoutDoNotMatch(t *testing.T) {
 	}
 }
 
-func TestCheckOffersUSBAcrossOTABaselineTransition(t *testing.T) {
+func TestCheckSkipsIncompatibleAndIncompleteReleases(t *testing.T) {
 	const currentTag = "houzzkit-firmware-ubuntu-2026_11_26"
 	target := fixture(currentTag + "_1")
 	target.Assets = append(target.Assets, asset{Name: "manifest.json", Size: 128, State: "uploaded"})
+	wrongLayout := fixture(currentTag + "_2")
+	missingMetadata := fixture(currentTag + "_3")
 	client := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host == "api.github.com" {
-			return response(http.StatusOK, []release{target}), nil
+			return response(http.StatusOK, []release{wrongLayout, missingMetadata, target}), nil
 		}
-		return response(http.StatusOK, Metadata{Flavor: "ubuntu", Board: board, Layout: otaLayout, Version: target.Tag}), nil
+		switch {
+		case strings.Contains(r.URL.Path, "/"+missingMetadata.Tag+"/"):
+			return response(http.StatusNotFound, nil), nil
+		case strings.Contains(r.URL.Path, "/"+wrongLayout.Tag+"/"):
+			return response(http.StatusOK, Metadata{Flavor: "ubuntu", Board: board, Layout: otaLayout, Version: wrongLayout.Tag}), nil
+		default:
+			return response(http.StatusOK, Metadata{Flavor: "ubuntu", Board: board, Layout: directoryLayout, Version: target.Tag}), nil
+		}
 	})}
-	for _, tc := range []struct {
-		layout   string
-		usb, ota bool
-	}{
-		{legacyLayout, true, false},
-		{otaLayout, false, true},
-	} {
-		t.Run(tc.layout, func(t *testing.T) {
-			local := Metadata{Flavor: "ubuntu", Board: board, Layout: tc.layout, Version: currentTag}
-			report, err := Check(context.Background(), client, local)
-			candidate := report.Candidate
-			if err != nil || report.State != "available" || candidate == nil ||
-				candidate.USBRequired != tc.usb || candidate.OTA != tc.ota ||
-				candidate.Parts != 2 || len(candidate.Downloads) != 3 {
-				t.Fatalf("report %+v, candidate %+v, error %v", report, candidate, err)
-			}
-		})
+	local := Metadata{Flavor: "ubuntu", Board: board, Layout: directoryLayout, Version: currentTag}
+	report, err := Check(context.Background(), client, local)
+	candidate := report.Candidate
+	if err != nil || report.State != "available" || candidate == nil || candidate.Version != target.Tag ||
+		!candidate.OTA || candidate.Parts != 2 || len(candidate.Downloads) != 3 {
+		t.Fatalf("report %+v, candidate %+v, error %v", report, candidate, err)
 	}
 }
 

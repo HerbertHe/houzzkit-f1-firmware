@@ -251,3 +251,19 @@ func sameBootTask(a, b BootRecord) bool {
 	return a.ConfirmedSequence == b.ConfirmedSequence &&
 		a.TrialSequence == b.TrialSequence && a.ManifestSHA256 == b.ManifestSHA256
 }
+
+// RepairDirectorySelection returns to the intact predecessor after the caller
+// has independently checked the previous deployment and its boot files.
+func RepairDirectorySelection(device BootControlDevice, task BootRecord) error {
+	if err := CancelDamagedReady(device, task, State{Phase: Ready}); err == nil {
+		return nil
+	}
+	restoring, err := repairBootControl(device, task)
+	if err != nil {
+		return err
+	}
+	restored := restoring
+	restored.Generation++
+	restored.Phase = BootRestored
+	return CommitBootControl(device, restoring, restored)
+}

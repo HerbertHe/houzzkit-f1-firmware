@@ -1,6 +1,8 @@
 package main
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"io"
@@ -124,5 +126,68 @@ func TestPackVerifyAndPreflight(t *testing.T) {
 	}
 	if requests != 1 {
 		t.Fatalf("expected only one replacement download, got %d", requests)
+	}
+}
+
+func TestDirectoryBundlePackAndVerify(t *testing.T) {
+	if _, err := exec.LookPath("zstd"); err != nil {
+		t.Skip("zstd is needed")
+	}
+	base := t.TempDir()
+	boot := filepath.Join(base, "boot.tar")
+	root := filepath.Join(base, "rootfs.tar")
+	for _, archive := range []struct {
+		path    string
+		entries []string
+	}{
+		{boot, []string{"Image", "board.dtb", "initrd", "extlinux.conf"}},
+		{root, []string{"sample"}},
+	} {
+		var data bytes.Buffer
+		tarball := tar.NewWriter(&data)
+		if err := tarball.WriteHeader(&tar.Header{Name: "./", Typeflag: tar.TypeDir, Mode: 0755}); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range archive.entries {
+			if err := tarball.WriteHeader(&tar.Header{Name: "./" + name, Typeflag: tar.TypeReg, Mode: 0644, Size: 1}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tarball.Write([]byte{'a'}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tarball.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(archive.path, data.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := otabundle.Manifest{Format: 2, Purpose: "directory-ota", Board: "houzzkit-force1", Architecture: "arm64",
+		Flavor: "armbian", Version: "houzzkit-firmware-armbian-2026_12_01", SourceCommit: strings.Repeat("a", 40),
+		Layout: otabundle.DirectoryLayout, ReleaseSequence: 2, MinimumRecovery: 2, RecoveryProtocol: 2,
+		ControlProtocol: 2, DataSchema: 2, WorkspaceVersion: 1, WorkspaceOverhead: otabundle.WorkspaceBytes,
+		WorkspaceMinInodes: otabundle.WorkspaceInodes, DeploymentBytes: 8192, DeploymentInodes: 2}
+	output := filepath.Join(base, "ota")
+	if err := pack(m, boot, root, output, 128); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(output, manifestName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err = otabundle.Parse(raw)
+	if err != nil || len(m.Assets) < 2 {
+		t.Fatalf("directory assets: %v, format error: %v", m.Assets, err)
+	}
+	var contents [2]bytes.Buffer
+	if err := verifyAssetsTo(output, m, [2]io.Writer{&contents[0], &contents[1]}); err != nil {
+		t.Fatal(err)
+	}
+	if err := otabundle.CheckTree(&contents[0], 5, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := otabundle.CheckTree(&contents[1], 2, false); err != nil {
+		t.Fatal(err)
 	}
 }

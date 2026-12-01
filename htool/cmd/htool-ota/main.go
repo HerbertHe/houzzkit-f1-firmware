@@ -131,9 +131,10 @@ func pack(m otabundle.Manifest, boot, rootfs, dir string, partSize uint64) error
 		return err
 	}
 	writer := tar.NewWriter(pipe)
-	m.Boot, err = addImage(writer, boot, "boot.img")
+	bootName, rootName := m.PayloadNames()
+	m.Boot, err = addImage(writer, boot, bootName)
 	if err == nil {
-		m.Rootfs, err = addImage(writer, rootfs, "rootfs.img")
+		m.Rootfs, err = addImage(writer, rootfs, rootName)
 	}
 	if err := errors.Join(err, writer.Close(), pipe.Close(), cmd.Wait(), output.finishPart()); err != nil {
 		return err
@@ -253,7 +254,7 @@ func verifyAssetsTo(dir string, m otabundle.Manifest, outputs [2]io.Writer) erro
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: htool-ota pack|make-boot-control|verify|preflight|preflight-device|download-device|request-install|confirm-device|trial-deadline|discard-device|prune-device [options]")
+		return errors.New("usage: htool-ota pack|make-boot-control|verify|preflight|preflight-device|download-device|stage-validation|request-install|confirm-device|trial-deadline|discard-device|prune-device [options]")
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	dir := fs.String("dir", "", "OTA directory")
@@ -285,6 +286,8 @@ func run(args []string) error {
 		fs.Uint64Var(&m.RecoveryProtocol, "recovery-protocol", 0, "Recovery protocol")
 		fs.Uint64Var(&m.ControlProtocol, "control-protocol", 0, "boot control protocol")
 		fs.Uint64Var(&m.DataSchema, "data-schema", 0, "shared data schema")
+		fs.Uint64Var(&m.DeploymentBytes, "deployment-bytes", 0, "deployment allocation budget")
+		fs.Uint64Var(&m.DeploymentInodes, "deployment-inodes", 0, "deployment inode budget")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -300,6 +303,9 @@ func run(args []string) error {
 			return err
 		}
 		m.Board, m.Flavor, m.Version, m.Layout, m.SourceCommit = build.Board, build.Flavor, build.Version, build.Layout, build.SourceCommit
+		if m.Layout == otabundle.DirectoryLayout {
+			m.Format, m.Purpose = 2, "directory-ota"
+		}
 		return pack(m, *boot, *rootfs, *dir, *partSize)
 	case "preflight-device", "download-device":
 		version := fs.String("version", "", "official GitHub release tag")
@@ -313,6 +319,14 @@ func run(args []string) error {
 			return downloadDevice(*version)
 		}
 		return livePreflight(*version)
+	case "stage-validation":
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 || *dir == "" {
+			return errors.New("stage-validation requires -dir")
+		}
+		return stageValidation(*dir)
 	case "request-install":
 		version := fs.String("version", "", "staged release tag")
 		if err := fs.Parse(args[1:]); err != nil {

@@ -17,6 +17,40 @@
 #define F1_OTA_TRIAL_USED	5
 #define F1_OTA_RESTORED		7
 
+static u64 f1_ota_sequence;
+
+void houzzkit_ota_bootcmd(bool recovery)
+{
+	disk_partition_t boot, root;
+	struct blk_desc *desc = rockchip_get_bootdev();
+	char command[180];
+	int index;
+
+	if (!desc)
+		return;
+	if (part_get_info_by_name_strict(desc, "rootfs", &root) < 0 &&
+	    part_get_info_by_name_strict(desc, "rootfs:grow", &root) < 0)
+		return;
+	if (strcmp(root.uuid, "614e0000-0000-4b53-8000-1d28000054aa"))
+		return;
+	if (recovery || !f1_ota_sequence) {
+		env_set("reboot_mode", "recovery");
+		env_set("bootcmd", "boot_fit; download");
+		return;
+	}
+	index = part_get_info_by_name_strict(desc, "boot", &boot);
+	if (index < 0)
+		index = part_get_info_by_name_strict(desc, "boot:bootable", &boot);
+	if (index < 0) {
+		env_set("bootcmd", "download");
+		return;
+	}
+	snprintf(command, sizeof(command),
+		 "sysboot mmc %x:%x any ${pxefile_addr_r} /deployments/%llu/extlinux.conf; setenv reboot_mode recovery; boot_fit; download",
+		 desc->devnum, index, (unsigned long long)f1_ota_sequence);
+	env_set("bootcmd", command);
+}
+
 static bool f1_ota_record_valid(const u8 *record)
 {
 	u32 phase = get_unaligned_le32(record + 16);
@@ -71,6 +105,7 @@ static int f1_ota_select(struct blk_desc *desc, struct mmc *mmc,
 	current = records[slot];
 	phase = get_unaligned_le32(current + 16);
 	if (phase == F1_OTA_CONFIRMED || phase == F1_OTA_RESTORED) {
+		f1_ota_sequence = get_unaligned_le64(current + 24);
 		selected = BOOT_MODE_NORMAL;
 		goto out;
 	}
@@ -94,6 +129,7 @@ static int f1_ota_select(struct blk_desc *desc, struct mmc *mmc,
 	if (blk_dread(desc, destination, 1, verify) != 1 ||
 	    memcmp(current, verify, F1_OTA_BLKSZ) || f1_trial_watchdog(true))
 		goto out;
+	f1_ota_sequence = get_unaligned_le64(current + 32);
 	selected = BOOT_MODE_NORMAL;
 out:
 	if (selected == BOOT_MODE_RECOVERY)

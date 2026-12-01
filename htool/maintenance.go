@@ -46,6 +46,7 @@ type maintenance struct {
 	grants             map[string]maintenanceGrant
 	otaDownload        string
 	otaDownloadStarted time.Time
+	otaOperationPhase  string
 	otaDownloadFailure otarecovery.Progress
 }
 

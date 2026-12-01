@@ -92,15 +92,18 @@ func panelRecoveryBytes(ctx context.Context) (uint64, error) {
 }
 
 func requestInstall(version string) (resultErr error) {
+	var installed fwcheck.Metadata
+	if err := readTrustedJSON(firmwareMetadata, false, &installed); err != nil {
+		return err
+	}
+	if installed.Layout == otabundle.DirectoryLayout {
+		return directoryInstall(installed, version)
+	}
 	unlock, err := lockOTAMaintenance()
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	var installed fwcheck.Metadata
-	if err := readTrustedJSON(firmwareMetadata, false, &installed); err != nil {
-		return err
-	}
 	if installed.Layout != recoveryLayout {
 		return errors.New("OTA installation requires a Recovery OTA baseline")
 	}
@@ -472,6 +475,29 @@ func recoveryInit() error {
 		}
 	}
 	_ = os.Setenv("PATH", "/usr/bin:/usr/sbin")
+	seq, err := deploymentSequence()
+	if err != nil {
+		return err
+	}
+	if seq != 0 {
+		if err := directoryRootInit(seq); err != nil {
+			fmt.Fprintln(os.Stderr, "Houzzkit failed to boot deployment:", err)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if disk, findErr := findDirectoryDisk(ctx); findErr == nil {
+				if f, openErr := os.Open(diskNode(disk.control)); openErr == nil {
+					record, readErr := otarecovery.ReadBootControl(f)
+					f.Close()
+					if readErr == nil && record.Phase == otarecovery.BootTrialUsed {
+						syscall.Sync()
+						return syscall.Reboot(syscall.LINUX_REBOOT_CMD_RESTART)
+					}
+				}
+			}
+			return err
+		}
+		return nil
+	}
 	discovery, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	for discovery.Err() == nil {
@@ -487,7 +513,14 @@ func recoveryInit() error {
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	err := runRecoveryOTA(context.Background())
+	ctx := context.Background()
+	if disk, diskErr := findDirectoryDisk(ctx); diskErr == nil {
+		err = runDirectoryRecovery(disk)
+	} else if errors.Is(diskErr, os.ErrNotExist) {
+		err = runRecoveryOTA(ctx)
+	} else {
+		err = diskErr
+	}
 	switch {
 	case err == nil:
 		syscall.Sync()

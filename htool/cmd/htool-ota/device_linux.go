@@ -215,6 +215,9 @@ func devicePreflight(version, action string) (resultErr error) {
 	if installed.Board != "houzzkit-force1" || installed.Layout == "rockchip-gpt-single-rootfs-v1" {
 		return errors.New("this USB firmware layout is not provisioned for Recovery OTA")
 	}
+	if installed.Layout == otabundle.DirectoryLayout {
+		return directoryPreflight(installed, version, action, nil)
+	}
 	if os.Geteuid() != 0 {
 		return errors.New("device staging requires root privileges")
 	}
@@ -334,7 +337,7 @@ func devicePreflight(version, action string) (resultErr error) {
 			space.ReserveBytes += panelBytes
 			_, err = m.PreflightRemaining(space, staged)
 			return err
-		})
+		}, nil, nil)
 	}
 	required, err := m.Preflight(capacity)
 	fmt.Printf("workspace_required_bytes=%d\navailable_bytes=%d\navailable_inodes=%d\nreserve_bytes=%d\nonepanel_snapshot_bytes=%d\n",

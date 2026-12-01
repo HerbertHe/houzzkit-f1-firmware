@@ -17,8 +17,8 @@ import (
 const Repository = "HerbertHe/houzzkit-f1-firmware"
 const ReleasesURL = "https://github.com/" + Repository + "/releases"
 const board = "houzzkit-force1"
-const legacyLayout = "rockchip-gpt-single-rootfs-v1"
 const otaLayout = "rockchip-gpt-recovery-ota-v1"
+const directoryLayout = "rockchip-gpt-directory-ota-v2"
 
 var versionTag = regexp.MustCompile(`^houzzkit-firmware-(ubuntu|armbian)-([0-9]{4}_[0-9]{2}_[0-9]{2})(?:_([1-9][0-9]*))?$`)
 
@@ -54,15 +54,14 @@ type Download struct {
 }
 
 type Candidate struct {
-	Version     string     `json:"version"`
-	URL         string     `json:"url"`
-	Published   string     `json:"published"`
-	Notes       string     `json:"notes,omitempty"`
-	Bytes       int64      `json:"bytes,omitempty"`
-	Parts       int        `json:"parts,omitempty"`
-	Downloads   []Download `json:"downloads,omitempty"`
-	OTA         bool       `json:"ota,omitempty"`
-	USBRequired bool       `json:"usbRequired,omitempty"`
+	Version   string     `json:"version"`
+	URL       string     `json:"url"`
+	Published string     `json:"published"`
+	Notes     string     `json:"notes,omitempty"`
+	Bytes     int64      `json:"bytes,omitempty"`
+	Parts     int        `json:"parts,omitempty"`
+	Downloads []Download `json:"downloads,omitempty"`
+	OTA       bool       `json:"ota,omitempty"`
 }
 
 type Report struct {
@@ -257,8 +256,11 @@ func Check(ctx context.Context, client *http.Client, installed Metadata) (Report
 		return Report{State: "unknown"}, nil
 	}
 	const maxPages = 4
-	var latest release
-	var newest version
+	type releaseVersion struct {
+		row   release
+		order version
+	}
+	var releases []releaseVersion
 	for page := 1; page <= maxPages; page++ {
 		var rows []release
 		location := fmt.Sprintf("https://api.github.com/repos/%s/releases?per_page=100&page=%d", Repository, page)
@@ -271,9 +273,7 @@ func Check(ctx context.Context, client *http.Client, installed Metadata) (Report
 			if !ok || v.flavor != installed.Flavor || r.Draft || r.Prerelease || r.Published == "" {
 				continue
 			}
-			if latest.Tag == "" || v.newerThan(newest) {
-				latest, newest = r, v
-			}
+			releases = append(releases, releaseVersion{r, v})
 		}
 		if !next {
 			break
@@ -282,46 +282,53 @@ func Check(ctx context.Context, client *http.Client, installed Metadata) (Report
 			return Report{}, errors.New("发布列表超过查询范围，无法确认最新版本")
 		}
 	}
-	if latest.Tag == "" {
+	if len(releases) == 0 {
 		return Report{State: "no-match"}, nil
 	}
-	candidate := &Candidate{Version: latest.Tag, URL: ReleasesURL + "/tag/" + latest.Tag, Published: latest.Published}
-	notes := []rune(latest.Notes)
-	candidate.Notes = string(notes[:min(len(notes), 4000)])
-	report := Report{State: "unverified", Candidate: candidate}
-	bytes, parts, downloads, ok := releaseFiles(latest)
-	if !ok {
-		return report, nil
-	}
-	location := ReleasesURL + "/download/" + latest.Tag + "/" + latest.Tag + ".json"
-	var meta Metadata
-	if _, err := getJSON(ctx, client, location, 64<<10, &meta); err != nil {
-		if errors.Is(err, errAssetNotFound) {
-			return report, nil
+	sort.Slice(releases, func(i, j int) bool { return releases[i].order.newerThan(releases[j].order) })
+	current, comparable := parseVersion(installed.Version)
+	report := Report{State: "unverified"}
+	for _, entry := range releases {
+		row, order := entry.row, entry.order
+		notes := []rune(row.Notes)
+		candidate := &Candidate{
+			Version: row.Tag, URL: ReleasesURL + "/tag/" + row.Tag,
+			Published: row.Published, Notes: string(notes[:min(len(notes), 4000)]),
 		}
-		return Report{}, err
-	}
-	if meta.Version != latest.Tag || meta.Flavor != installed.Flavor || meta.Board != board || meta.Layout == "" {
-		return report, nil
-	}
-	if installed.Layout != "" && meta.Layout != installed.Layout {
-		if installed.Board != board || installed.Layout != legacyLayout || meta.Layout != otaLayout {
-			return report, nil
+		if report.Candidate == nil {
+			report.Candidate = candidate
 		}
-		candidate.USBRequired = true
-	}
-	candidate.Bytes, candidate.Parts, candidate.Downloads = bytes, parts, downloads
-	candidate.OTA = installed.Layout == otaLayout && meta.Layout == installed.Layout && hasOTAManifest(latest)
-	current, ok := parseVersion(installed.Version)
-	switch {
-	case !ok || current.flavor != newest.flavor || installed.Board == "" || installed.Layout == "":
-		report.State = "not-comparable"
-	case newest.newerThan(current):
-		report.State = "available"
-	case current.newerThan(newest):
-		report.State = "ahead"
-	default:
-		report.State = "current"
+		bytes, parts, downloads, ok := releaseFiles(row)
+		if !ok {
+			continue
+		}
+		location := ReleasesURL + "/download/" + row.Tag + "/" + row.Tag + ".json"
+		var meta Metadata
+		if _, err := getJSON(ctx, client, location, 64<<10, &meta); err != nil {
+			if errors.Is(err, errAssetNotFound) {
+				continue
+			}
+			return Report{}, err
+		}
+		if meta.Version != row.Tag || meta.Flavor != installed.Flavor || meta.Board != board ||
+			meta.Layout == "" || (installed.Layout != "" && meta.Layout != installed.Layout) {
+			continue
+		}
+		candidate.Bytes, candidate.Parts, candidate.Downloads = bytes, parts, downloads
+		candidate.OTA = (installed.Layout == otaLayout || installed.Layout == directoryLayout) &&
+			meta.Layout == installed.Layout && hasOTAManifest(row)
+		report.Candidate = candidate
+		switch {
+		case !comparable || current.flavor != order.flavor || installed.Board == "" || installed.Layout == "":
+			report.State = "not-comparable"
+		case order.newerThan(current):
+			report.State = "available"
+		case current.newerThan(order):
+			report.State = "ahead"
+		default:
+			report.State = "current"
+		}
+		return report, nil
 	}
 	return report, nil
 }

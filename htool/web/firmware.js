@@ -28,9 +28,7 @@ if (window.location.pathname === "/firmware") {
     byId("firmware-local-layout").textContent = local.partition_layout_id || "未知";
     byId("firmware-last-check").textContent = showTime(data.checkedAt);
     const report = data.report;
-    const message = report?.state === "available" && report.candidate?.usbRequired ?
-      "此版本需要通过 USB 全新刷入。整包刷机会清除设备数据。" :
-      (report ? (states[report.state] || "暂时无法确认版本。") : "尚未检查新版本。");
+    const message = report ? (states[report.state] || "暂时无法确认版本。") : "尚未检查新版本。";
     feedback.textContent = data.error ? [data.error, report && "下面显示上次成功查询的结果。", report && message].filter(Boolean).join(" ") :
       (data.checking ? "正在检查正式发布…" : message);
     const candidate = report?.candidate;

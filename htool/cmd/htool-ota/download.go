@@ -120,6 +120,10 @@ func fetchAsset(ctx context.Context, client *http.Client, base, dir string, a ot
 	if resp.StatusCode != http.StatusOK || resp.ContentLength >= 0 && uint64(resp.ContentLength) != a.Bytes {
 		return fmt.Errorf("unexpected HTTP status or length for %s (status %s)", a.Name, strconv.Itoa(resp.StatusCode))
 	}
+	return saveAsset(resp.Body, dir, a, check, report)
+}
+
+func saveAsset(src io.Reader, dir string, a otabundle.File, check func(uint64) error, report func(uint64)) error {
 	f, err := os.CreateTemp(dir, ".partial-")
 	if err != nil {
 		return err
@@ -128,7 +132,7 @@ func fetchAsset(ctx context.Context, client *http.Client, base, dir string, a ot
 	defer f.Close()
 	h := sha256.New()
 	writer := &stagedWriter{dst: io.MultiWriter(f, h), check: check, report: report}
-	n, err := io.Copy(writer, io.LimitReader(resp.Body, int64(a.Bytes)+1))
+	n, err := io.Copy(writer, io.LimitReader(src, int64(a.Bytes)+1))
 	if err != nil {
 		return fmt.Errorf("failed to stage %s: %w", a.Name, err)
 	}
@@ -144,7 +148,16 @@ func fetchAsset(ctx context.Context, client *http.Client, base, dir string, a ot
 	return syncDir(dir)
 }
 
+type assetStager func(dir string, a otabundle.File, check func(uint64) error, report func(uint64)) error
+
 func downloadAssets(ctx context.Context, client *http.Client, dir string, m otabundle.Manifest, checkSpace func(uint64) error, progress func(uint64), verifying func()) error {
+	base := fwcheck.ReleasesURL + "/download/" + m.Version + "/"
+	return stageAssets(dir, m, checkSpace, progress, verifying, func(dir string, a otabundle.File, check func(uint64) error, report func(uint64)) error {
+		return fetchAsset(ctx, client, base, dir, a, check, report)
+	})
+}
+
+func stageAssets(dir string, m otabundle.Manifest, checkSpace func(uint64) error, progress func(uint64), verifying func(), stage assetStager) error {
 	var verified uint64
 	var remaining []otabundle.File
 	for _, a := range m.Assets {
@@ -170,12 +183,11 @@ func downloadAssets(ctx context.Context, client *http.Client, dir string, m otab
 	if progress != nil {
 		progress(verified)
 	}
-	base := fwcheck.ReleasesURL + "/download/" + m.Version + "/"
 	for _, a := range remaining {
 		if err := checkSpace(verified); err != nil {
 			return err
 		}
-		if err := fetchAsset(ctx, client, base, dir, a, func(written uint64) error {
+		if err := stage(dir, a, func(written uint64) error {
 			return checkSpace(verified + written)
 		}, func(written uint64) {
 			if progress != nil {

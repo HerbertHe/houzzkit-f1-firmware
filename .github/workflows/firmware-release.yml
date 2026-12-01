@@ -24,9 +24,10 @@ jobs:
   release:
     # Fork builds keep their downloadable Actions artifact and use a read-only token.
     if: >-
-      github.event_name != 'pull_request' ||
-      (github.event.pull_request.head.repo.full_name == github.repository &&
-       github.actor != 'dependabot[bot]')
+      vars.HOUZZKIT_DIRECTORY_RELEASE_APPROVED == 'true' &&
+      (github.event_name != 'pull_request' ||
+       (github.event.pull_request.head.repo.full_name == github.repository &&
+        github.actor != 'dependabot[bot]'))
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     permissions:
@@ -74,8 +75,7 @@ jobs:
             --arg run "$GITHUB_RUN_ID" '
               select(.version == $tag and .source_commit == $sha and .flavor == $flavor and
                 .board == "houzzkit-force1" and .build_run_id == $run and
-                (.partition_layout_id == "rockchip-gpt-single-rootfs-v1" or
-                 .partition_layout_id == "rockchip-gpt-recovery-ota-v1") and
+                .partition_layout_id == "rockchip-gpt-directory-ota-v2" and
                 (.partition_template_sha256 | test("^[a-f0-9]{64}$")) and
                 (.distribution_version | test("^[0-9A-Za-z._-]+$")) and
                 (.kernel_release | test("^[0-9][A-Za-z0-9._+-]*$"))) |
@@ -88,12 +88,13 @@ jobs:
           fi
 
           ota_assets=()
-          if [[ "$layout" == rockchip-gpt-recovery-ota-v1 && "$GITHUB_EVENT_NAME" != pull_request && "$GITHUB_REF" == refs/heads/main ]]; then
+          if [[ "$layout" == rockchip-gpt-*-ota-v[12] && "$GITHUB_EVENT_NAME" != pull_request && "$GITHUB_REF" == refs/heads/main ]]; then
             # The build supplies OTA assets from the same packed boot/rootfs images.
             # Publishing only verifies their manifest and file sizes here.
             ota_entries=$(jq -er --arg tag "$tag" --arg sha "$SOURCE_SHA" --arg flavor "$flavor" \
               --arg layout "$layout" '
-              select(.format == 1 and .purpose == "recovery-ota" and
+              select(((.format == 1 and .purpose == "recovery-ota" and $layout == "rockchip-gpt-recovery-ota-v1") or
+                      (.format == 2 and .purpose == "directory-ota" and $layout == "rockchip-gpt-directory-ota-v2")) and
                 .version == $tag and .source_commit == $sha and .flavor == $flavor and
                 .layout == $layout and .board == "houzzkit-force1" and .architecture == "arm64" and
                 (.assets | type == "array" and length > 0 and length <= 64 and

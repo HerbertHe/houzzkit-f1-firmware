@@ -17,7 +17,7 @@ const otaTool = "/usr/local/bin/htool-ota"
 
 func otaProvisioned() bool {
 	installed := readFirmwareMetadata()
-	if installed.Board != "houzzkit-force1" || installed.Layout != "rockchip-gpt-recovery-ota-v1" {
+	if installed.Board != "houzzkit-force1" || (installed.Layout != "rockchip-gpt-recovery-ota-v1" && installed.Layout != "rockchip-gpt-directory-ota-v2") {
 		return false
 	}
 	for _, path := range []string{otaTool, "/etc/houzzkit-ota/device.json", "/userdata/.houzzkit-ota-control/confirmed.json"} {
@@ -44,6 +44,18 @@ func (m *maintenance) firmwareOTA(w http.ResponseWriter, r *http.Request) {
 			Result  string `json:"result"`
 		}
 		provisioned := otaProvisioned()
+		directory := readFirmwareMetadata().Layout == "rockchip-gpt-directory-ota-v2"
+		if directory && r.URL.Query().Get("usage") == "1" {
+			ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+			defer cancel()
+			usage, err := directoryStorageUsage(ctx)
+			if err != nil {
+				maintenanceError(w, err)
+				return
+			}
+			maintenanceJSON(w, usage)
+			return
+		}
 		pending := false
 		if provisioned {
 			readOTAStatus("/userdata/.houzzkit-ota-stage/stage-ready.json", &staged)
@@ -67,8 +79,16 @@ func (m *maintenance) firmwareOTA(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		maintenanceJSON(w, map[string]any{"provisioned": provisioned, "stagedVersion": staged.Version, "pending": pending,
-			"last": last, "panel": panel, "panelLast": panelLast, "retryPanel": retryPanel})
+		reply := map[string]any{"provisioned": provisioned, "stagedVersion": staged.Version, "pending": pending,
+			"last": last, "panel": panel, "panelLast": panelLast, "retryPanel": retryPanel, "directory": directory}
+		if directory && staged.Version != "" {
+			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			packages, err := directoryUserPackages(ctx)
+			cancel()
+			reply["manualPackages"] = packages
+			reply["manualPackagesUnavailable"] = err != nil
+		}
+		maintenanceJSON(w, reply)
 		return
 	}
 	if !otaProvisioned() {
@@ -114,6 +134,10 @@ func (m *maintenance) firmwareOTA(w http.ResponseWriter, r *http.Request) {
 	}
 	m.otaDownloadFailure = otarecovery.Progress{}
 	m.mu.Unlock()
+	if operation == "install" && readFirmwareMetadata().Layout == "rockchip-gpt-directory-ota-v2" {
+		m.startDirectoryOTAInstall(w, r.URL.Query().Get("version"))
+		return
+	}
 	runCtx, stop := context.WithTimeout(r.Context(), 35*time.Second)
 	defer stop()
 	output, err := exec.CommandContext(runCtx, otaTool, args...).CombinedOutput()

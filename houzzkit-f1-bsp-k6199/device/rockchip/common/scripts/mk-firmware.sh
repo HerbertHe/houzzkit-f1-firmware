@@ -85,7 +85,13 @@ build_firmware()
 	if [ -n "$HOUZZKIT_BOOT_CONTROL_IMAGE" ]; then
 		[ "$HOUZZKIT_FIXED_GPT" = 1 ] && [ -s "$HOUZZKIT_BOOT_CONTROL_IMAGE" ] ||
 			fatal "OTA control requires a fixed layout and a seed image"
-		link_image "$CHIP_DIR/parameter-recovery-ota.txt" "$RK_FIRMWARE_DIR/parameter.txt"
+		if [ "${HOUZZKIT_OTA_LAYOUT:-partition}" = directory ]; then
+			link_image "$CHIP_DIR/parameter-directory-ota.txt" "$RK_FIRMWARE_DIR/parameter.txt"
+			[ -s "$HOUZZKIT_DIRECTORY_BOOT_IMAGE" ] || fatal "Missing directory boot image"
+			link_image "$HOUZZKIT_DIRECTORY_BOOT_IMAGE" "$RK_FIRMWARE_DIR/boot.img"
+		else
+			link_image "$CHIP_DIR/parameter-recovery-ota.txt" "$RK_FIRMWARE_DIR/parameter.txt"
+		fi
 		link_image "$HOUZZKIT_BOOT_CONTROL_IMAGE" "$RK_FIRMWARE_DIR/ota-control.img"
 	else
 		link_image "$CHIP_DIR/$RK_PARAMETER" "$RK_FIRMWARE_DIR/parameter.txt"
@@ -97,7 +103,7 @@ build_firmware()
 	fi
 
 	pack_extra_partitions
-	if [ "$HOUZZKIT_FIXED_GPT" = 1 ]; then
+	if [ "$HOUZZKIT_FIXED_GPT" = 1 ] && [ "${HOUZZKIT_OTA_LAYOUT:-partition}" != directory ]; then
 		if [ ! -s "$HOUZZKIT_USERDATA_IMAGE" ]; then
 			fatal "Fixed-layout firmware requires its userdata filesystem image"
 		fi

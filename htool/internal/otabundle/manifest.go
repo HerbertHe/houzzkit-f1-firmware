@@ -52,6 +52,17 @@ type Manifest struct {
 	Assets             []File `json:"assets"`
 	Boot               File   `json:"boot"`
 	Rootfs             File   `json:"rootfs"`
+	DeploymentBytes    uint64 `json:"deployment_bytes,omitempty"`
+	DeploymentInodes   uint64 `json:"deployment_inodes,omitempty"`
+}
+
+const DirectoryLayout = "rockchip-gpt-directory-ota-v2"
+
+func (m Manifest) PayloadNames() (string, string) {
+	if m.Layout == DirectoryLayout {
+		return "boot.tar", "rootfs.tar"
+	}
+	return "boot.img", "rootfs.img"
 }
 
 const SingleAsset = "firmware-ota.tar.zst"
@@ -63,13 +74,24 @@ func validFile(f File, name string) bool {
 }
 
 func (m Manifest) Validate() error {
-	if m.Format != 1 || m.Board != "houzzkit-force1" || m.Architecture != "arm64" ||
+	boot, root := m.PayloadNames()
+	directory := m.Layout == DirectoryLayout
+	if directory {
+		if m.Format != 2 || m.Purpose != "directory-ota" || m.RecoveryProtocol != 2 || m.MinimumRecovery != 2 ||
+			m.ControlProtocol != 2 || m.DataSchema != 2 || m.DeploymentBytes < m.Rootfs.Bytes ||
+			m.DeploymentBytes > 64<<30 || m.DeploymentInodes == 0 || m.DeploymentInodes > 1<<26 {
+			return errors.New("invalid directory OTA deployment declaration")
+		}
+	} else if m.Format != 1 || m.Purpose != "recovery-ota" || m.DeploymentBytes != 0 || m.DeploymentInodes != 0 {
+		return errors.New("invalid partition OTA declaration")
+	}
+	if m.Board != "houzzkit-force1" || m.Architecture != "arm64" ||
 		(m.Flavor != "ubuntu" && m.Flavor != "armbian") ||
 		!identifier.MatchString(m.Version) || !identifier.MatchString(m.Layout) ||
-		!commit.MatchString(m.SourceCommit) || !validFile(m.Boot, "boot.img") || !validFile(m.Rootfs, "rootfs.img") {
+		!commit.MatchString(m.SourceCommit) || !validFile(m.Boot, boot) || !validFile(m.Rootfs, root) {
 		return errors.New("invalid OTA identity or partition images")
 	}
-	if m.Purpose != "recovery-ota" || m.Layout == "rockchip-gpt-single-rootfs-v1" ||
+	if m.Layout == "rockchip-gpt-single-rootfs-v1" ||
 		m.ReleaseSequence == 0 || m.MinimumRecovery == 0 ||
 		m.RecoveryProtocol == 0 || m.ControlProtocol == 0 || m.DataSchema == 0 {
 		return errors.New("OTA requires a provisioned Recovery layout and protocol versions")
@@ -202,20 +224,26 @@ func (m Manifest) PreflightRemaining(c Capacity, stagedBytes uint64) (uint64, er
 	if c.ReserveBytes == 0 {
 		return 0, errors.New("a positive system space reservation is required")
 	}
-	if c.BootBytes < m.Boot.Bytes || c.RootfsBytes < m.Rootfs.Bytes {
+	if c.BootBytes < m.Boot.Bytes || m.Layout != DirectoryLayout && c.RootfsBytes < m.Rootfs.Bytes {
 		return 0, errors.New("OTA image exceeds its target partition")
 	}
 	if stagedBytes > m.DownloadBytes {
 		return 0, errors.New("invalid resumed OTA byte count")
 	}
 	required := m.DownloadBytes - stagedBytes + m.WorkspaceOverhead
-	for _, n := range []uint64{c.BootBytes, c.RootfsBytes} {
+	requiredInodes := m.WorkspaceMinInodes
+	additional := []uint64{c.BootBytes, c.RootfsBytes}
+	if m.Layout == DirectoryLayout {
+		additional = []uint64{m.DeploymentBytes}
+		requiredInodes += m.DeploymentInodes
+	}
+	for _, n := range additional {
 		if n > ^uint64(0)-required {
 			return 0, errors.New("invalid OTA space requirement")
 		}
 		required += n
 	}
-	if c.FreeBytes < c.ReserveBytes || c.FreeBytes-c.ReserveBytes < required || c.FreeInodes < m.WorkspaceMinInodes {
+	if c.FreeBytes < c.ReserveBytes || c.FreeBytes-c.ReserveBytes < required || c.FreeInodes < requiredInodes {
 		return required, errors.New("insufficient OTA workspace after reserving system space")
 	}
 	return required, nil

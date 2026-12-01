@@ -21,7 +21,11 @@ build_hook()
 
 	DST_DIR="$RK_OUTDIR/recovery"
 
-	if [ -n "$RK_RECOVERY_RAMDISK" -a -f "$RK_IMAGE_DIR/$RK_RECOVERY_RAMDISK" ]; then
+	if [ -n "$HOUZZKIT_BOOT_CONTROL_IMAGE" ]; then
+		[ -s "$HOUZZKIT_OTA_RECOVERY_RAMDISK" ] || { echo "Independent OTA Recovery is missing" >&2; exit 1; }
+		RECOVERY_RAMDISK="$HOUZZKIT_OTA_RECOVERY_RAMDISK"
+		RECOVERY_BUILDTYPE="houzzkit-ota"
+	elif [ -n "$RK_RECOVERY_RAMDISK" -a -f "$RK_IMAGE_DIR/$RK_RECOVERY_RAMDISK" ]; then
 		RECOVERY_RAMDISK="$RK_IMAGE_DIR/$RK_RECOVERY_RAMDISK"
 		RECOVERY_BUILDTYPE="prebuilt"
 	else

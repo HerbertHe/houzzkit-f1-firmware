@@ -1,0 +1,8 @@
+[Unit]
+Description=Limit one OTA trial to four minutes
+
+[Timer]
+OnBootSec=4min
+
+[Install]
+WantedBy=timers.target

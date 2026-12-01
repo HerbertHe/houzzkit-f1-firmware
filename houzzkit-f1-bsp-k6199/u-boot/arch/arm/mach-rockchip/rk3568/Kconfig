@@ -6,6 +6,14 @@ config TARGET_EVB_RK3568
 	help
 	  RK3568 EVB is a evaluation board for Rockchp RK3568.
 
+config HOUZZKIT_F1_OTA_BOOT
+	bool "Require Houzzkit F1 eMMC OTA boot control"
+	depends on MMC && WDT && ROCKCHIP_WATCHDOG
+	help
+	  Enable only for a Houzzkit F1 USB base image that installs the
+	  dedicated OTA control partition and an independent OTA Recovery.
+	  A missing or unreadable control partition forces Recovery.
+
 config SYS_SOC
 	default "rockchip"
 

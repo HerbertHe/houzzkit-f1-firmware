@@ -122,6 +122,33 @@ func Run(state State, dir string, targets [2]Partition, manifest otabundle.Manif
 	}
 }
 
+// RecoverDamagedBootControl restores old partitions when a torn control
+// write left one valid copy. The caller supplies the protected, durable
+// task and already verified partition identities from independent Recovery.
+func RecoverDamagedBootControl(device BootControlDevice, task BootRecord, state State, dir string, targets [2]Partition) error {
+	if device == nil || task.ConfirmedSequence == 0 || task.TrialSequence <= task.ConfirmedSequence ||
+		task.ManifestSHA256 == [32]byte{} || (state.Phase != Writing && state.Phase != Trial && state.Phase != Restoring && state.Phase != Restored) {
+		return errors.New("a durable OTA rollback task is required to repair boot control")
+	}
+	state.Phase = Writing // Run verifies both backups before requesting Restoring.
+	var repaired BootRecord
+	return Run(state, dir, targets, otabundle.Manifest{}, nil, Identity{}, func(state State) error {
+		switch state.Phase {
+		case Restoring:
+			var err error
+			repaired, err = repairBootControl(device, task)
+			return err
+		case Restored:
+			next := repaired
+			next.Generation++
+			next.Phase = BootRestored
+			return CommitBootControl(device, repaired, next)
+		default:
+			return errors.New("unexpected phase during OTA boot control repair")
+		}
+	})
+}
+
 type partitionWriter struct {
 	dst  io.Writer
 	left uint64

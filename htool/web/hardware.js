@@ -46,7 +46,7 @@ if (hardwareRoute === "/") {
   function syncControls() {
     const candidate = candidates.find((c) => c.id === select.value);
     byID("candidate-details").textContent = candidate ? identityText(candidate.identity) : "";
-    bind.textContent = mapping?.binding ? "更换绑定" : "绑定设备";
+    bind.querySelector(".button-label").textContent = mapping?.binding ? "更换绑定" : "绑定设备";
     bind.disabled = busy || !candidate?.available;
     unbind.disabled = busy || !mapping?.binding;
     refresh.disabled = busy;
@@ -95,7 +95,8 @@ if (hardwareRoute === "/") {
     const button = event.currentTarget;
     try {
       await navigator.clipboard.writeText(byID("compose-devices").textContent);
-      button.textContent = "已复制";
+      button.title = "已复制";
+      byID("message").textContent = "已复制 Compose 配置。";
     } catch {
       byID("message").textContent = "无法访问剪贴板，可以手动选中并复制。";
     }

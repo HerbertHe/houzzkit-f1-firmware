@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-2.0+
+#include <common.h>
+#include <boot_rkimg.h>
+#include <malloc.h>
+#include <mmc.h>
+#include <asm/unaligned.h>
+#include <asm/arch/boot_mode.h>
+#include <u-boot/crc.h>
+#include <dm.h>
+#include <wdt.h>
+
+#define F1_OTA_BLKSZ		512
+#define F1_OTA_SECOND_SLOT	8
+#define F1_OTA_CRC_OFFSET	508
+#define F1_OTA_CONFIRMED	1
+#define F1_OTA_TRIAL		4
+#define F1_OTA_TRIAL_USED	5
+#define F1_OTA_RESTORED		7
+
+static bool f1_ota_record_valid(const u8 *record)
+{
+	u32 phase = get_unaligned_le32(record + 16);
+
+	return !memcmp(record, "F1OTACTL", 8) &&
+	       get_unaligned_le32(record + 8) == 1 &&
+	       get_unaligned_le32(record + 12) != 0 &&
+	       get_unaligned_le64(record + 24) != 0 &&
+	       phase >= F1_OTA_CONFIRMED && phase <= F1_OTA_RESTORED &&
+	       get_unaligned_le32(record + F1_OTA_CRC_OFFSET) ==
+	       crc32(0, record, F1_OTA_CRC_OFFSET);
+}
+
+static int f1_trial_watchdog(bool armed)
+{
+	struct udevice *device;
+	int ret = uclass_get_device(UCLASS_WDT, 0, &device);
+
+	if (ret)
+		return ret;
+	return armed ? wdt_start(device, 30000, 0) : wdt_stop(device);
+}
+
+static int f1_ota_select(struct blk_desc *desc, struct mmc *mmc,
+			 const disk_partition_t *part)
+{
+	u8 *records[2], *current, *verify;
+	u32 older, newer, phase;
+	lbaint_t destination;
+	int selected = BOOT_MODE_RECOVERY;
+	int slot;
+
+	records[0] = memalign(ARCH_DMA_MINALIGN, F1_OTA_BLKSZ);
+	records[1] = memalign(ARCH_DMA_MINALIGN, F1_OTA_BLKSZ);
+	verify = memalign(ARCH_DMA_MINALIGN, F1_OTA_BLKSZ);
+	if (!records[0] || !records[1] || !verify)
+		goto out;
+	if (blk_dread(desc, part->start, 1, records[0]) != 1 ||
+	    blk_dread(desc, part->start + F1_OTA_SECOND_SLOT, 1, records[1]) != 1 ||
+	    !f1_ota_record_valid(records[0]) || !f1_ota_record_valid(records[1]))
+		goto out;
+
+	older = get_unaligned_le32(records[0] + 12);
+	newer = get_unaligned_le32(records[1] + 12);
+	slot = newer > older;
+	if (older == newer) {
+		if (memcmp(records[0], records[1], F1_OTA_BLKSZ))
+			goto out;
+	} else if ((slot ? newer - older : older - newer) != 1) {
+		goto out;
+	}
+	current = records[slot];
+	phase = get_unaligned_le32(current + 16);
+	if (phase == F1_OTA_CONFIRMED || phase == F1_OTA_RESTORED) {
+		selected = BOOT_MODE_NORMAL;
+		goto out;
+	}
+	if (phase != F1_OTA_TRIAL)
+		goto out;
+
+	/* Consume the only trial before allowing a normal boot. A failed
+	 * write, cache check, or read-back keeps the boot in Recovery.
+	 */
+	newer = get_unaligned_le32(current + 12);
+	if (newer == (u32)~0U || !mmc_ota_cache_disabled(mmc))
+		goto out;
+	put_unaligned_le32(newer + 1, current + 12);
+	put_unaligned_le32(F1_OTA_TRIAL_USED, current + 16);
+	put_unaligned_le32(crc32(0, current, F1_OTA_CRC_OFFSET),
+			   current + F1_OTA_CRC_OFFSET);
+	destination = part->start + (slot ? 0 : F1_OTA_SECOND_SLOT);
+	if (blk_dwrite(desc, destination, 1, current) != 1)
+		goto out;
+	blkcache_invalidate(desc->if_type, desc->devnum);
+	if (blk_dread(desc, destination, 1, verify) != 1 ||
+	    memcmp(current, verify, F1_OTA_BLKSZ) || f1_trial_watchdog(true))
+		goto out;
+	selected = BOOT_MODE_NORMAL;
+out:
+	if (selected == BOOT_MODE_RECOVERY)
+		f1_trial_watchdog(false);
+	free(verify);
+	free(records[1]);
+	free(records[0]);
+	return selected;
+}
+
+/* This selector is compiled only into the dedicated OTA profile. Recovery
+ * handles missing geometry and records without permitting a normal boot.
+ */
+int houzzkit_ota_boot_mode(void)
+{
+	static int mode = -EAGAIN;
+	struct blk_desc *desc;
+	struct mmc *mmc;
+	disk_partition_t part;
+
+	if (mode != -EAGAIN)
+		return mode;
+	desc = rockchip_get_bootdev();
+	if (!desc || desc->if_type != IF_TYPE_MMC || desc->hwpart ||
+	    desc->part_type != PART_TYPE_EFI ||
+	    part_get_info_by_name_strict(desc, "ota-control", &part) < 0)
+		return mode = BOOT_MODE_RECOVERY;
+
+	mmc = find_mmc_device(desc->devnum);
+	if (!mmc || !IS_MMC(mmc) || desc->blksz != F1_OTA_BLKSZ ||
+	    part.size <= F1_OTA_SECOND_SLOT ||
+	    part.start >= desc->lba || part.size > desc->lba - part.start)
+		return mode = BOOT_MODE_RECOVERY;
+
+	mode = f1_ota_select(desc, mmc, &part);
+	return mode;
+}

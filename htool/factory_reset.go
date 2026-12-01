@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/otarecovery"
 )
 
 const resetFile = "factory-reset.json"
@@ -24,6 +26,7 @@ type factoryPlan struct {
 	Accounts     []backupAccount   `json:"accounts"`
 	Paths        []string          `json:"paths"`
 	ManualBackup map[string]string `json:"manualBackup,omitempty"`
+	RemovePanel  bool              `json:"removePanel,omitempty"`
 }
 
 type resetMount struct {
@@ -45,18 +48,51 @@ var factoryPaths = []string{
 	"/root/.ssh", "/srv", "/var/lib/htool-account", "/var/lib/htool-web", "/var/lib/htoold-hardware",
 	"/var/lib/docker", "/var/lib/containerd", "/userdata/containerd", "/userdata/docker",
 	"/opt/1panel/apps", "/opt/1panel/conf", "/opt/1panel/db", "/opt/1panel/docker",
-	"/var/lib/htool-export", "/userdata/.houzzkit-identity",
+	"/var/lib/htool-export", "/userdata/.houzzkit-identity", userdataLogs,
+	panelSnapshot, panelStatusFile, panelRootMarker, panelHold, otarecovery.ProgressFile,
 }
 
-func managedFactoryPaths() []string {
+var factoryPanelLinks = map[string]string{
+	"/usr/bin/1panel":       "/usr/local/bin/1panel-core",
+	"/usr/bin/1panel-core":  "/usr/local/bin/1panel-core",
+	"/usr/bin/1panel-agent": "/usr/local/bin/1panel-agent",
+	"/usr/bin/1pctl":        "/usr/local/bin/1pctl",
+}
+
+func managedFactoryPaths(removePanel bool) []string {
 	paths := slices.Clone(factoryPaths)
+	if removePanel {
+		paths = slices.DeleteFunc(paths, func(path string) bool { return strings.HasPrefix(path, "/opt/1panel/") })
+		paths = append(paths, userdataPanel, "/etc/1panel", "/usr/local/bin/1pctl",
+			"/usr/local/bin/1panel-core", "/usr/local/bin/1panel-agent")
+		for path := range factoryPanelLinks {
+			paths = append(paths, path)
+		}
+		for _, name := range panelUnits {
+			unit := name + ".service"
+			paths = append(paths, "/etc/systemd/system/"+unit,
+				"/etc/systemd/system/"+unit+".d/60-houzzkit-ota.conf")
+		}
+	}
 	for i := range paths {
 		paths[i] = hostDataPath(paths[i])
 	}
 	return paths
 }
 
+func validateFactoryPanelLink(path, expected string) error {
+	actual, err := os.Readlink(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil || actual != expected {
+		return fmt.Errorf("1Panel 命令不是受管的安装链接：%s", path)
+	}
+	return nil
+}
+
 var manualFactoryBackup = map[string]string{
+	userdataPanel:             "归档覆盖受支持的 1Panel 配置、数据库、应用和 Compose。其他目录和自建文件请单独备份",
 	"/root/.ssh":              "归档不包含 root 的 SSH 文件。需要的密钥和配置请单独保存到设备外",
 	"/opt/1panel/docker":      "归档只覆盖其中的 Compose 子目录。其他自建文件请单独备份",
 	"/var/lib/docker":         "归档覆盖受支持的本地卷。仍在容器可写层的业务文件及未单独导出的自建镜像需要另行备份",
@@ -72,8 +108,9 @@ func resetPending(path string) bool {
 	return !errors.Is(err, os.ErrNotExist)
 }
 
-func readResetMounts(ctx context.Context) ([]resetMount, error) {
-	data, err := exec.CommandContext(ctx, "/usr/bin/findmnt", "--json", "--list", "-o", "TARGET,SOURCE,FSTYPE,FS-OPTIONS").Output()
+func readResetMounts(ctx context.Context, options ...string) ([]resetMount, error) {
+	args := append([]string{"--json", "--list", "-o", "TARGET,SOURCE,FSTYPE,FS-OPTIONS"}, options...)
+	data, err := exec.CommandContext(ctx, "/usr/bin/findmnt", args...).Output()
 	if err != nil {
 		return nil, errors.New("无法读取当前挂载")
 	}
@@ -260,7 +297,9 @@ func buildFactoryPlan(ctx context.Context, stateDir string) (factoryPlan, error)
 	if err := verifyStockRuntime(ctx); err != nil {
 		return plan, err
 	}
-	mounts, err := readResetMounts(ctx)
+	// Compare against host mounts so the service's own sandbox mounts
+	// do not change the reset plan.
+	mounts, err := readResetMounts(ctx, "--task", "1")
 	if err != nil {
 		return plan, err
 	}
@@ -272,7 +311,19 @@ func buildFactoryPlan(ctx context.Context, stateDir string) (factoryPlan, error)
 	if err != nil {
 		return plan, err
 	}
-	candidates := managedFactoryPaths()
+	panel, _ := inspectPanelInstallation("/", false)
+	plan.RemovePanel = panel.State == "supported"
+	if plan.RemovePanel {
+		if userdata.Target != "/userdata" {
+			return plan, errors.New("无法确认 1Panel 数据位于受管 userdata 分区")
+		}
+		for path, expected := range factoryPanelLinks {
+			if err := validateFactoryPanelLink(path, expected); err != nil {
+				return plan, err
+			}
+		}
+	}
+	candidates := managedFactoryPaths(plan.RemovePanel)
 	for _, account := range plan.Accounts {
 		candidates = append(candidates, account.Home)
 	}
@@ -431,7 +482,8 @@ func applyFactoryReset() error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
-	mounts, err := readResetMounts(ctx)
+	// Validate the same host mount boundaries used for the preview.
+	mounts, err := readResetMounts(ctx, "--task", "1")
 	if err != nil {
 		return err
 	}
@@ -439,7 +491,10 @@ func applyFactoryReset() error {
 	if err != nil {
 		return err
 	}
-	allowed := managedFactoryPaths()
+	if plan.RemovePanel && userdata.Target != "/userdata" {
+		return errors.New("无法确认 1Panel 数据位于受管 userdata 分区")
+	}
+	allowed := managedFactoryPaths(plan.RemovePanel)
 	for _, name := range []string{"jobs", "uploads", "logs", "recovered", "paused-runtime.json"} {
 		allowed = append(allowed, filepath.Join(m.dir, name))
 	}
@@ -454,6 +509,18 @@ func applyFactoryReset() error {
 		isSSHKey := filepath.Dir(p) == "/etc/ssh" && strings.HasPrefix(filepath.Base(p), "ssh_host_")
 		if !slices.Contains(allowed, p) && !isSSHKey && !isResetCopy(p) {
 			return fmt.Errorf("unexpected factory reset path %s", p)
+		}
+		if plan.RemovePanel {
+			if expected, ok := factoryPanelLinks[p]; ok {
+				if err := validateFactoryPanelLink(p, expected); err != nil {
+					return err
+				}
+			} else if (filepath.Dir(p) == "/usr/local/bin" || strings.HasPrefix(p, "/etc/systemd/system/1panel-")) &&
+				resetPending(p) {
+				if err := trustedIdentityRecord(p, false); err != nil {
+					return err
+				}
+			}
 		}
 		if err := resetPathSafe(p, mounts, root, userdata, false); err != nil {
 			return err
@@ -470,6 +537,19 @@ func applyFactoryReset() error {
 		}
 		if err := exec.CommandContext(ctx, "/usr/bin/systemctl", "--no-reload", "disable", unit).Run(); err != nil {
 			return err
+		}
+		if plan.RemovePanel {
+			// Normally the unit has not started because factory reset orders
+			// before it. If it was running, leave the journal in place until
+			// the service stops so removal cannot race a writer.
+			state, err := exec.CommandContext(ctx, "/usr/bin/systemctl", "show", "-p", "ActiveState", "--value", unit).Output()
+			if err != nil {
+				return fmt.Errorf("无法确认 %s 已停止: %w", unit, err)
+			}
+			stateName := strings.TrimSpace(string(state))
+			if stateName != "inactive" && stateName != "failed" {
+				return fmt.Errorf("%s 尚未停止，重启后继续恢复出厂", unit)
+			}
 		}
 	}
 	current, err := backupAccounts()

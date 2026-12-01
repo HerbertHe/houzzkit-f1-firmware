@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 )
 
 const sharedIdentityRoot = "/userdata/.houzzkit-identity"
+const userdataLogs = "/userdata/.houzzkit-logs"
 const userdataHome = "/userdata/home"
 
 const userdataApps = "/userdata/houzzkit"
@@ -83,13 +85,6 @@ func prepareUserdataIdentity() error {
 		mode     os.FileMode
 	}{
 		{userdataHome, 0, 0, 0755},
-		{userdataApps, 0, 0, 0755},
-		{userdataSrv, 0, 0, 0755},
-		{userdataPanel, 0, 0, 0755},
-		{userdataZigbee, 0, 0, 0700},
-		{userdataHardware, 0, 0, 0700},
-		{"/userdata/docker", 0, 0, 0711},
-		{"/userdata/containerd", 0, 0, 0711},
 		{sharedIdentityRoot, 0, 0, 0711},
 		{sharedIdentityRoot + "/accounts", 0, 0, 0700},
 		{sharedIdentityRoot + "/web", uid, gid, 0700},
@@ -108,16 +103,81 @@ func prepareUserdataIdentity() error {
 			return err
 		}
 		st, ok := info.Sys().(*syscall.Stat_t)
-		modeOK := info.Mode().Perm() == entry.mode
-		if entry.name == userdataSrv || entry.name == userdataPanel {
-			// Applications may narrow their top-level data permissions.
-			modeOK = info.Mode().Perm()&0700 == 0700 && info.Mode().Perm()&^entry.mode == 0
-		}
-		if !ok || !info.IsDir() || int(st.Uid) != entry.uid || int(st.Gid) != entry.gid || !modeOK {
+		if !ok || !info.IsDir() || int(st.Uid) != entry.uid || int(st.Gid) != entry.gid || info.Mode().Perm() != entry.mode {
 			return fmt.Errorf("invalid owner or mode for persistent identity directory %s", entry.name)
 		}
 	}
-	return checkSharedMachineID()
+	if err := checkSharedMachineID(); err != nil {
+		return err
+	}
+	if err := prepareLogDirs(); err != nil {
+		log.Printf("userdata log directories: %v", err)
+	}
+	if err := prepareApplicationDirs(); err != nil {
+		log.Printf("userdata application directories: %v", err)
+	}
+	return nil
+}
+
+func prepareLogDirs() error {
+	if err := checkApplicationDir(userdataLogs, 0700, true); err != nil {
+		return err
+	}
+	return errors.Join(
+		checkApplicationDir(userdataLogs+"/hardware", 0700, true),
+		checkApplicationDir(userdataLogs+"/maintenance", 0700, true),
+	)
+}
+
+func prepareApplicationDirs() error {
+	if err := checkApplicationDir(userdataApps, 0755, true); err != nil {
+		return err
+	}
+	var failures []error
+	for _, path := range []string{userdataSrv, userdataPanel} {
+		failures = append(failures, checkApplicationDir(path, 0755, false))
+	}
+	if err := checkApplicationDir(userdataZigbee, 0700, true); err != nil {
+		failures = append(failures, err)
+	} else {
+		failures = append(failures, checkApplicationDir(userdataHardware, 0700, true))
+	}
+	return errors.Join(failures...)
+}
+
+func checkPanelUserdata() error {
+	if err := checkApplicationDir(userdataApps, 0755, true); err != nil {
+		return err
+	}
+	info, err := os.Lstat(userdataPanel)
+	if err != nil {
+		return err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.IsDir() || st.Uid != 0 || info.Mode().Perm()&0700 != 0700 || info.Mode().Perm()&0022 != 0 {
+		return fmt.Errorf("invalid owner or mode for %s", userdataPanel)
+	}
+	return nil
+}
+
+func checkApplicationDir(path string, mode os.FileMode, private bool) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return createIdentityDir(path, 0, 0, mode)
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a real directory", path)
+	}
+	if private {
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || st.Uid != 0 || st.Gid != 0 || info.Mode().Perm() != mode {
+			return fmt.Errorf("invalid owner or mode for %s", path)
+		}
+	}
+	return nil
 }
 
 func checkSharedMachineID() error {

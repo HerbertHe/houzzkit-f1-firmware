@@ -1,0 +1,12 @@
+[Unit]
+Description=Confirm Houzzkit OTA boot
+RequiresMountsFor=/userdata
+After=htool-userdata-identity.service htool-maintenance.service ssh.service htoold.service docker.service containerd.service
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/local/bin/htool-ota confirm-device
+TimeoutStartSec=45s
+Restart=on-failure
+RestartSec=15s

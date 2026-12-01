@@ -17,10 +17,11 @@ import (
 
 	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/fwcheck"
 	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/otabundle"
+	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/otarecovery"
 )
 
 const provisionedOTA = "/etc/houzzkit-ota"
-const otaControl = "/var/lib/houzzkit-ota-control/confirmed.json"
+const otaControl = sharedControlDir + "/confirmed.json"
 const firmwareMetadata = "/etc/houzzkit-firmware.json"
 
 func trustedFile(path string, private bool) error {
@@ -70,7 +71,7 @@ func liveCapacity(layout deviceLayout, controlDevice uint64) (otabundle.Capacity
 	defer cancel()
 	var lsblk struct{ Blockdevices []blockDevice }
 	data, err := exec.CommandContext(ctx, "/usr/bin/lsblk", "--json", "--list",
-		"-o", "KNAME,PKNAME,MAJ:MIN,PARTUUID,PTTYPE,TYPE").Output()
+		"-o", "KNAME,PKNAME,MAJ:MIN,PARTUUID,PARTLABEL,PTTYPE,TYPE").Output()
 	if err != nil || json.Unmarshal(data, &lsblk) != nil {
 		return c, errors.New("cannot read block-device GPT identities")
 	}
@@ -97,6 +98,10 @@ func liveCapacity(layout deviceLayout, controlDevice uint64) (otabundle.Capacity
 			start+size > diskSectors {
 			return c, fmt.Errorf("geometry mismatch for %s", expected.UUID)
 		}
+	}
+
+	if err := verifyRawBootControl(layout, lsblk.Blockdevices, parts[0].Parent, diskSectors); err != nil {
+		return c, err
 	}
 
 	fs, err := os.Open(userdataPath)
@@ -135,6 +140,61 @@ func liveCapacity(layout deviceLayout, controlDevice uint64) (otabundle.Capacity
 	}, nil
 }
 
+func verifyRawBootControl(layout deviceLayout, blocks []blockDevice, disk string, diskSectors uint64) error {
+	expected := layout.BootControl
+	if !partUUID.MatchString(expected.UUID) || expected.Start == 0 || expected.Sectors <= otarecovery.SecondControlOffset/otarecovery.ControlSectorSize ||
+		expected.Start >= diskSectors || expected.Sectors > diskSectors-expected.Start {
+		return errors.New("invalid OTA boot-control partition geometry")
+	}
+	for _, p := range []registeredPartition{layout.Boot, layout.Rootfs, layout.Userdata} {
+		if strings.EqualFold(p.UUID, expected.UUID) ||
+			expected.Start < p.Start+p.Sectors && p.Start < expected.Start+expected.Sectors {
+			return errors.New("OTA boot-control partition overlaps another registered partition")
+		}
+	}
+	var name string
+	for _, block := range blocks {
+		if !strings.EqualFold(block.UUID, expected.UUID) {
+			continue
+		}
+		if name != "" || block.Type != "part" || block.Label != otarecovery.ControlPartition ||
+			block.Parent != disk || !partitionName.MatchString(block.Name) {
+			return errors.New("unexpected OTA boot-control partition")
+		}
+		name = block.Name
+	}
+	if name == "" {
+		return errors.New("registered OTA boot-control partition is missing")
+	}
+	start, startErr := sectors(name, "start")
+	size, sizeErr := sectors(name, "size")
+	if startErr != nil || sizeErr != nil || start != expected.Start || size != expected.Sectors {
+		return errors.New("OTA boot-control geometry changed")
+	}
+	path := filepath.Join("/dev", name)
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&(os.ModeDevice|os.ModeCharDevice) != os.ModeDevice {
+		return errors.New("registered OTA boot-control node is not a block device")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return errors.New("OTA boot-control device changed before reading")
+	}
+	record, err := otarecovery.ReadBootControl(file)
+	if err != nil {
+		return fmt.Errorf("read OTA boot control: %w", err)
+	}
+	if record.Phase != otarecovery.BootConfirmed || record.ConfirmedSequence != layout.Device.ConfirmedSequence {
+		return errors.New("raw boot control and confirmed firmware record disagree")
+	}
+	return nil
+}
+
 func actualMounts(ctx context.Context) ([]mountedFilesystem, error) {
 	var findmnt struct{ Filesystems []mountedFilesystem }
 	data, err := exec.CommandContext(ctx, "/usr/bin/findmnt", "--json", "--list",
@@ -147,7 +207,7 @@ func actualMounts(ctx context.Context) ([]mountedFilesystem, error) {
 
 func livePreflight(version string) error { return devicePreflight(version, "inspect") }
 
-func devicePreflight(version, action string) error {
+func devicePreflight(version, action string) (resultErr error) {
 	var installed fwcheck.Metadata
 	if err := readTrustedJSON(firmwareMetadata, false, &installed); err != nil {
 		return err
@@ -155,15 +215,33 @@ func devicePreflight(version, action string) error {
 	if installed.Board != "houzzkit-force1" || installed.Layout == "rockchip-gpt-single-rootfs-v1" {
 		return errors.New("this USB firmware layout is not provisioned for Recovery OTA")
 	}
-	if action != "inspect" {
-		if os.Geteuid() != 0 {
-			return errors.New("device staging requires root privileges")
-		}
-		unlock, err := lockOTAMaintenance()
-		if err != nil {
+	if os.Geteuid() != 0 {
+		return errors.New("device staging requires root privileges")
+	}
+	unlock, err := lockOTAMaintenance()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if _, err := os.Lstat(otaTask); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("an OTA task still owns the staging area")
+	}
+	if action == "inspect" || action == "download" {
+		if _, err := fwcheck.ReleaseSequence(version, installed.Flavor); err != nil {
 			return err
 		}
-		defer unlock()
+		reportOTA(version, "checking", 0, 0)
+		defer func() {
+			if resultErr != nil {
+				phase := "check-failed"
+				if action == "download" {
+					phase = "download-failed"
+				}
+				reportOTA(version, phase, 0, 0)
+			} else if action == "inspect" {
+				reportOTA(version, "checked", 0, 0)
+			}
+		}()
 	}
 	var layout deviceLayout
 	if err := readTrustedJSON(filepath.Join(provisionedOTA, "device.json"), false, &layout); err != nil {
@@ -196,21 +274,50 @@ func devicePreflight(version, action string) error {
 		return errors.New("running firmware does not match the confirmed OTA boot record")
 	}
 	layout.Device.ConfirmedSequence = control.ConfirmedSequence
+	if action != "inspect" {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, nodes, err := normalOTALayout(ctx)
+		if err != nil {
+			return err
+		}
+		f, err := openOTABlock(nodes[3])
+		if err != nil {
+			return err
+		}
+		record, err := otarecovery.ReadBootControl(f)
+		f.Close()
+		if err != nil || record.Phase != otarecovery.BootConfirmed || record.ConfirmedSequence != control.ConfirmedSequence {
+			return errors.New("OTA staging requires confirmed boot control")
+		}
+	}
 	capacity, err := liveCapacity(layout, controlStat.Dev)
 	if err != nil {
 		return err
 	}
 	if action == "discard" {
-		return removeStage()
+		if err := removeStage(); err != nil {
+			return err
+		}
+		reportOTA("", "idle", 0, 0)
+		return nil
 	}
 	if action == "prune" {
 		return pruneStage(time.Now())
+	}
+	if err := checkOTAIdentity(context.Background()); err != nil {
+		return err
 	}
 	if _, err := findOTADecoder(); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	panelBytes, err := panelRecoveryBytes(ctx)
+	if err != nil {
+		return err
+	}
+	capacity.ReserveBytes += panelBytes
 	raw, m, err := fetchReleaseManifest(ctx, fwcheck.NewClient(), installed, version)
 	if err != nil {
 		return err
@@ -224,11 +331,13 @@ func devicePreflight(version, action string) error {
 			if err != nil {
 				return err
 			}
+			space.ReserveBytes += panelBytes
 			_, err = m.PreflightRemaining(space, staged)
 			return err
 		})
 	}
 	required, err := m.Preflight(capacity)
-	fmt.Printf("workspace_required_bytes=%d\navailable_bytes=%d\navailable_inodes=%d\nreserve_bytes=%d\n", required, capacity.FreeBytes, capacity.FreeInodes, capacity.ReserveBytes)
+	fmt.Printf("workspace_required_bytes=%d\navailable_bytes=%d\navailable_inodes=%d\nreserve_bytes=%d\nonepanel_snapshot_bytes=%d\n",
+		required+panelBytes, capacity.FreeBytes, capacity.FreeInodes, capacity.ReserveBytes-panelBytes, panelBytes)
 	return err
 }

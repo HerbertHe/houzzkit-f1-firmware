@@ -13,9 +13,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"time"
 
 	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/fwcheck"
 	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/otabundle"
+	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/otarecovery"
 )
 
 const manifestName = "manifest.json"
@@ -193,6 +195,10 @@ func findOTADecoder() (string, error) {
 }
 
 func verifyAssets(dir string, m otabundle.Manifest) error {
+	return verifyAssetsTo(dir, m, [2]io.Writer{})
+}
+
+func verifyAssetsTo(dir string, m otabundle.Manifest, outputs [2]io.Writer) error {
 	decoder, err := findOTADecoder()
 	if err != nil {
 		return err
@@ -236,7 +242,7 @@ func verifyAssets(dir string, m otabundle.Manifest) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	if err := otabundle.VerifyExpanded(stream, m); err != nil {
+	if err := otabundle.WriteExpanded(stream, m, outputs); err != nil {
 		_ = cmd.Process.Kill()
 		_ = stream.Close()
 		_ = cmd.Wait()
@@ -247,11 +253,25 @@ func verifyAssets(dir string, m otabundle.Manifest) error {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: htool-ota pack|verify|preflight|preflight-device|download-device|discard-device|prune-device [options]")
+		return errors.New("usage: htool-ota pack|make-boot-control|verify|preflight|preflight-device|download-device|request-install|confirm-device|trial-deadline|discard-device|prune-device [options]")
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	dir := fs.String("dir", "", "OTA directory")
 	switch args[0] {
+	case "make-boot-control":
+		output := fs.String("output", "", "new boot-control image file")
+		sequence := fs.Uint64("sequence", 0, "initial confirmed release sequence")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 || *dir != "" || *output == "" {
+			return errors.New("make-boot-control requires -output and -sequence")
+		}
+		data, err := otarecovery.InitialBootControl(*sequence)
+		if err != nil {
+			return err
+		}
+		return writeExclusive(*output, data)
 	case "pack":
 		meta := fs.String("metadata", "", "firmware build metadata JSON")
 		boot := fs.String("boot", "", "boot image")
@@ -293,6 +313,30 @@ func run(args []string) error {
 			return downloadDevice(*version)
 		}
 		return livePreflight(*version)
+	case "request-install":
+		version := fs.String("version", "", "staged release tag")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 || *version == "" || *dir != "" {
+			return errors.New("request-install requires -version")
+		}
+		return requestInstall(*version)
+	case "trial-deadline":
+		if len(args) != 1 {
+			return errors.New("trial-deadline takes no options")
+		}
+		return trialDeadline()
+	case "runtime-allowed":
+		if len(args) != 1 {
+			return errors.New("runtime-allowed takes no options")
+		}
+		return runtimeAllowed()
+	case "confirm-device":
+		if len(args) != 1 {
+			return errors.New("confirm-device takes no options")
+		}
+		return confirmDevice()
 	case "discard-device", "prune-device":
 		if len(args) != 1 {
 			return fmt.Errorf("%s takes no options", args[0])
@@ -352,6 +396,17 @@ func run(args []string) error {
 }
 
 func main() {
+	if os.Args[0] == "/init" {
+		if err := recoveryInit(); err != nil {
+			fmt.Fprintln(os.Stderr, "Houzzkit Recovery:", err)
+			if err := recoveryUSBLoader(); err != nil {
+				fmt.Fprintln(os.Stderr, "Houzzkit Recovery:", err)
+			}
+		}
+		for {
+			time.Sleep(time.Hour)
+		}
+	}
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

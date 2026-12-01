@@ -61,15 +61,15 @@ func accountRecord(records [][]string, name string) []string {
 	return nil
 }
 
-func captureSetupAccounts(etc, path, username string) error {
+func inspectOTAAccounts(etc, username string) (otaAccountCheckpoint, error) {
 	if !usernamePattern.MatchString(username) || reservedNames[username] {
-		return errors.New("invalid shared account name")
+		return otaAccountCheckpoint{}, errors.New("invalid shared account name")
 	}
 	databases := make(map[string][][]string, len(otaDatabases))
 	for _, db := range otaDatabases {
 		entries, err := readAccountDatabase(etc, db)
 		if err != nil {
-			return err
+			return otaAccountCheckpoint{}, err
 		}
 		databases[db.name] = entries
 	}
@@ -77,7 +77,7 @@ func captureSetupAccounts(etc, path, username string) error {
 	for _, fields := range databases["passwd"] {
 		uid, err := strconv.Atoi(fields[2])
 		if err != nil {
-			return errors.New("invalid UID in the installed account database")
+			return otaAccountCheckpoint{}, errors.New("invalid UID in the installed account database")
 		}
 		if uid < 1000 || uid >= 60000 {
 			continue
@@ -103,7 +103,12 @@ func captureSetupAccounts(etc, path, username string) error {
 		}
 		state.Accounts = append(state.Accounts, account)
 	}
-	if err := state.validate(); err != nil {
+	return state, state.validate()
+}
+
+func captureSetupAccounts(etc, path, username string) error {
+	state, err := inspectOTAAccounts(etc, username)
+	if err != nil {
 		return err
 	}
 	data, err := json.Marshal(state)
@@ -122,27 +127,40 @@ func (state otaAccountCheckpoint) validate() error {
 		return err
 	}
 	names, uids, gids := make(map[string]bool), make(map[int]bool), make(map[int]bool)
+	var incompatible []error
+accounts:
 	for _, account := range state.Accounts {
 		if !usernamePattern.MatchString(account.Name) || reservedNames[account.Name] || names[account.Name] {
-			return errors.New("invalid or duplicate local account")
+			incompatible = append(incompatible, fmt.Errorf("账号 %q 的名称不受支持或重复", account.Name))
+			continue
 		}
 		for _, db := range otaDatabases {
 			record := account.Records[db.name]
 			if len(record) != db.fields || record[0] != account.Name {
-				return fmt.Errorf("local account lacks a compatible record in %s", db.name)
+				incompatible = append(incompatible, fmt.Errorf("账号 %q 在 %s 中缺少兼容记录", account.Name, db.name))
+				continue accounts
 			}
 			if err := identityRecordSafe(record); err != nil {
-				return err
+				incompatible = append(incompatible, fmt.Errorf("账号 %q 的 %s 字段包含不支持的字符", account.Name, db.name))
+				continue accounts
 			}
 		}
 		passwd, group := account.Records["passwd"], account.Records["group"]
 		uid, uidErr := strconv.Atoi(passwd[2])
 		gid, gidErr := strconv.Atoi(passwd[3])
+		if passwd[5] != filepath.Join(userdataHome, account.Name) {
+			incompatible = append(incompatible, fmt.Errorf("账号 %q 的家目录不在受管目录 %s 中", account.Name, userdataHome))
+			continue
+		}
 		if uidErr != nil || gidErr != nil || uid < 1000 || uid >= 60000 || gid < 1000 || gid >= 60000 ||
-			group[2] != passwd[3] || passwd[5] != filepath.Join(userdataHome, account.Name) || uids[uid] || gids[gid] {
-			return errors.New("local account has a conflicting ID, group or unmanaged home directory")
+			group[2] != passwd[3] || uids[uid] || gids[gid] {
+			incompatible = append(incompatible, fmt.Errorf("账号 %q 的 UID 或主组不符合 OTA 回放规则", account.Name))
+			continue
 		}
 		names[account.Name], uids[uid], gids[gid] = true, true, true
+	}
+	if err := errors.Join(incompatible...); err != nil {
+		return err
 	}
 	if !names[state.User] {
 		return errors.New("initialized user is missing from the OTA account checkpoint")
@@ -286,6 +304,55 @@ func restoreSetupAccounts(etc, checkpoint string, machineID []byte, username str
 	return syncDirectory(filepath.Dir(fresh))
 }
 
+func checkLiveOTAIdentity() error {
+	if os.Geteuid() != 0 {
+		return errors.New("OTA account preflight requires root")
+	}
+	guard := filepath.Join(sharedIdentityRoot, "accounts", "initialized.json")
+	if err := trustedIdentityRecord(guard, true); err != nil {
+		return err
+	}
+	entry, err := readJournal(guard)
+	if err != nil || !entry.Complete {
+		return errors.New("请完成工作台首启开户后再进行 OTA")
+	}
+	if _, err := inspectOTAAccounts("/etc", entry.Username); err != nil {
+		return err
+	}
+	if _, err = networkChanges("/etc"); err != nil {
+		return err
+	}
+	if _, err = dockerOTAChanges("/etc"); err != nil {
+		return err
+	}
+	dockerCtx, cancelDocker := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancelDocker()
+	root, err := docker(dockerCtx, "info", "--format", "{{.DockerRootDir}}")
+	if err != nil || strings.TrimSpace(string(root)) != "/userdata/docker" {
+		return errors.New("无法确认 Docker 正在使用 /userdata/docker")
+	}
+	if err := checkDockerOTAMounts(dockerCtx); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	active, err := exec.CommandContext(ctx, "/usr/bin/systemctl", "list-units", "--type=service",
+		"--state=active,activating,reloading", "--no-pager", "--no-legend", "--plain",
+		"ufw.service", "firewalld.service", "nftables.service", "netfilter-persistent.service").Output()
+	if err != nil {
+		return fmt.Errorf("无法核对宿主机防火墙服务: %w", err)
+	}
+	for _, line := range strings.Split(string(active), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 0 && slices.Contains([]string{
+			"ufw.service", "firewalld.service", "nftables.service", "netfilter-persistent.service",
+		}, fields[0]) {
+			return fmt.Errorf("OTA 已暂停，检测到防火墙服务 %s 正在运行。请先备份规则并制定恢复方案", fields[0])
+		}
+	}
+	return nil
+}
+
 const offlineOTARoot = "/run/houzzkit-ota/rootfs"
 
 func offlineOTAIdentity(restore bool) error {
@@ -309,8 +376,8 @@ func offlineOTAIdentity(restore bool) error {
 		emmcDevice(target) != disk || shared.Source == target.Source {
 		return errors.New("offline root and userdata must be separate partitions of the same eMMC")
 	}
-	label, err := exec.CommandContext(ctx, "/usr/bin/lsblk", "-dn", "-o", "PARTLABEL", target.Source).Output()
-	if err != nil || strings.TrimSpace(string(label)) != "rootfs" {
+	props, _ := exec.CommandContext(ctx, "/usr/sbin/blkid", "-p", "-o", "export", target.Source).Output()
+	if !slices.Contains(strings.Split(string(props), "\n"), "PART_ENTRY_NAME=rootfs") {
 		return errors.New("offline identity target is not the eMMC rootfs partition")
 	}
 	var mount syscall.Statfs_t
@@ -370,14 +437,49 @@ func offlineOTAIdentity(restore bool) error {
 	if err := trustedIdentityRecord(offlineIDPath, false); err != nil {
 		return err
 	}
+	network := "/userdata/.houzzkit-ota-control/network.json"
 	if restore {
-		return restoreSetupAccounts(etc, checkpoint, id, entry.Username)
+		if err := restoreSetupAccounts(etc, checkpoint, id, entry.Username); err != nil {
+			return err
+		}
+		if err := restoreOTANetwork(etc, network); err != nil {
+			return err
+		}
+		if err := restoreDockerOTASettings(etc); err != nil {
+			return err
+		}
+		return restoreOTAPanel(offlineOTARoot)
 	}
 	offlineID, err := os.ReadFile(offlineIDPath)
 	if err != nil || string(offlineID) != string(id) {
 		return errors.New("installed system and userdata identity differ")
 	}
-	return captureSetupAccounts(etc, checkpoint, entry.Username)
+	delta, err := networkChanges(etc)
+	if err != nil {
+		return err
+	}
+	payload, err := json.Marshal(delta)
+	if err != nil {
+		return err
+	}
+	if err := captureSetupAccounts(etc, checkpoint, entry.Username); err != nil {
+		return err
+	}
+	if err := atomicWrite(network, payload); err != nil {
+		return err
+	}
+	dockerDelta, err := dockerOTAChanges(etc)
+	if err != nil {
+		return err
+	}
+	dockerPayload, err := json.Marshal(dockerDelta)
+	if err != nil {
+		return err
+	}
+	if err := atomicWrite(otaDockerCheckpoint, dockerPayload); err != nil {
+		return err
+	}
+	return captureOTAPanel(offlineOTARoot)
 }
 
 func trustedIdentityRecord(path string, private bool) error {

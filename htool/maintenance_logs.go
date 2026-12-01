@@ -212,7 +212,7 @@ func journalEvents(ctx context.Context, filter logFilter) ([]maintenanceEvent, e
 	args := []string{"--no-pager", "--quiet", "--output=json", "--lines=401",
 		"-u", "htool-account.service", "-u", "htool-hardware.service", "-u", "htool-maintenance.service",
 		"-u", "htool-factory-reset.service", "-u", "htool-restore-recovery.service",
-		"-u", "ssh.service", "-u", "docker.service", "-u", "containerd.service", "-u", "1panel*.service"}
+		"-u", "ssh.service", "-u", "htool-userdata-identity.service", "-u", "systemd-growfs-root.service", "-u", "docker.service", "-u", "containerd.service", "-u", "1panel*.service"}
 	if !filter.Start.IsZero() {
 		args = append(args, "--since", filter.Start.Format("2006-01-02 15:04:05 UTC"))
 	}

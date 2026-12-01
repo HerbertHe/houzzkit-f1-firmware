@@ -1,0 +1,528 @@
+//go:build linux
+
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/fwcheck"
+	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/otarecovery"
+)
+
+const recoveryLayout = "rockchip-gpt-recovery-ota-v1"
+const sharedControlDir = "/userdata/.houzzkit-ota-control"
+const otaReserveBytes = 512 << 20
+
+type deviceTask struct {
+	Control    otarecovery.BootRecord `json:"control"`
+	Installed  fwcheck.Metadata       `json:"installed"`
+	Candidate  fwcheck.Metadata       `json:"candidate"`
+	State      otarecovery.State      `json:"state"`
+	Partitions deviceLayout           `json:"partitions"`
+	Completed  bool                   `json:"completed,omitempty"`
+	Result     string                 `json:"result,omitempty"`
+	Management []managementAddress    `json:"management,omitempty"`
+	Network    *managementNetwork     `json:"network,omitempty"`
+	PanelBytes uint64                 `json:"panel_bytes,omitempty"`
+}
+
+const otaTask = sharedControlDir + "/task.json"
+
+func reportOTA(version, phase string, bytes, total uint64) {
+	if err := privateRootDirectory(sharedControlDir); err != nil {
+		return
+	}
+	bootID, _ := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	update := otarecovery.Progress{Version: version, Phase: phase, Bytes: bytes, Total: total,
+		Updated: time.Now().UTC(), BootID: strings.TrimSpace(string(bootID)), Process: os.Getpid()}
+	if err := writeDeviceJSON(otarecovery.ProgressFile, update); err != nil {
+		fmt.Fprintln(os.Stderr, "OTA progress:", err)
+	}
+}
+
+func writeDeviceJSON(path string, value any) error {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, ".ota-state-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	if err := os.Rename(f.Name(), path); err != nil {
+		return err
+	}
+	return syncDir(dir)
+}
+
+func otaBlocks(ctx context.Context) ([]blockDevice, error) {
+	var disks struct{ Blockdevices []blockDevice }
+	data, err := exec.CommandContext(ctx, "/usr/bin/lsblk", "--json", "--list",
+		"-o", "KNAME,PKNAME,MAJ:MIN,PARTUUID,PARTLABEL,PTTYPE,TYPE").Output()
+	if err != nil || json.Unmarshal(data, &disks) != nil {
+		return nil, errors.New("cannot read OTA eMMC partition table")
+	}
+	// The independent initramfs has no udev database. Probe incomplete
+	// eMMC entries directly for GPT metadata, including raw control partitions.
+	for i := range disks.Blockdevices {
+		b := &disks.Blockdevices[i]
+		disk := b.Type == "disk" && diskName.MatchString(b.Name)
+		part := b.Type == "part" && partitionName.MatchString(b.Name) && diskName.MatchString(b.Parent)
+		if !(disk && b.Table == "" || part && (b.UUID == "" || b.Label == "")) {
+			continue
+		}
+		properties, _ := exec.CommandContext(ctx, "/usr/sbin/blkid", "-p", "-o", "export",
+			filepath.Join("/dev", b.Name)).Output()
+		for _, entry := range strings.Split(string(properties), "\n") {
+			key, value, ok := strings.Cut(entry, "=")
+			if !ok {
+				continue
+			}
+			switch key {
+			case "PTTYPE":
+				if disk {
+					b.Table = value
+				}
+			case "PART_ENTRY_UUID":
+				if part {
+					b.UUID = value
+				}
+			case "PART_ENTRY_NAME":
+				if part {
+					b.Label = value
+				}
+			}
+		}
+	}
+	return disks.Blockdevices, nil
+}
+
+func readF1Layout(ctx context.Context, disk string) (deviceLayout, [4]string, error) {
+	var layout deviceLayout
+	var names [4]string
+	if !diskName.MatchString(disk) {
+		return layout, names, errors.New("invalid OTA disk")
+	}
+	kind, err := readSmall(filepath.Join("/sys/class/block", disk, "device/type"), 64)
+	if err != nil || strings.TrimSpace(string(kind)) != "MMC" {
+		return layout, names, errors.New("OTA requires eMMC")
+	}
+	blocks, err := otaBlocks(ctx)
+	if err != nil {
+		return layout, names, err
+	}
+	gpt := false
+	for _, b := range blocks {
+		gpt = gpt || (b.Name == disk && b.Type == "disk" && b.Table == "gpt")
+	}
+	if !gpt {
+		return layout, names, errors.New("OTA requires GPT")
+	}
+	total, err := sectors(disk, "size")
+	if err != nil {
+		return layout, names, err
+	}
+	for i, p := range []struct {
+		label       string
+		start, size uint64
+		registered  *registeredPartition
+	}{
+		{"boot", 0xa000, 0x40000, &layout.Boot},
+		{"rootfs", 0x7a000, 0xc00000, &layout.Rootfs},
+		{"userdata", 0xc7a000, 0, &layout.Userdata},
+		{otarecovery.ControlPartition, 0x79800, 0x800, &layout.BootControl},
+	} {
+		for _, b := range blocks {
+			if b.Parent != disk || (b.Label != p.label && !(p.label == "boot" && b.Label == "boot:bootable")) {
+				continue
+			}
+			if names[i] != "" || b.Type != "part" || !partUUID.MatchString(b.UUID) || !partitionName.MatchString(b.Name) {
+				return layout, names, errors.New("ambiguous OTA partition")
+			}
+			start, e1 := sectors(b.Name, "start")
+			size, e2 := sectors(b.Name, "size")
+			if e1 != nil || e2 != nil || start != p.start || size == 0 ||
+				(p.size != 0 && size != p.size) || start >= total || size > total-start {
+				return layout, names, fmt.Errorf("unexpected geometry for OTA partition %s", p.label)
+			}
+			*p.registered = registeredPartition{Start: start, Sectors: size, UUID: b.UUID}
+			names[i] = filepath.Join("/dev", b.Name)
+		}
+		if names[i] == "" {
+			return layout, names, fmt.Errorf("OTA partition is missing: %s", p.label)
+		}
+	}
+	return layout, names, nil
+}
+
+func normalOTALayout(ctx context.Context) (deviceLayout, [4]string, error) {
+	var none [4]string
+	mounts, err := actualMounts(ctx)
+	if err != nil {
+		return deviceLayout{}, none, err
+	}
+	blocks, err := otaBlocks(ctx)
+	if err != nil {
+		return deviceLayout{}, none, err
+	}
+	for _, m := range mounts {
+		if m.Target != "/" || m.Type != "ext4" || m.Root != "/" {
+			continue
+		}
+		for _, b := range blocks {
+			if b.Device != m.Device {
+				continue
+			}
+			layout, nodes, err := readF1Layout(ctx, b.Parent)
+			if err != nil {
+				return deviceLayout{}, none, err
+			}
+			_, err = validateTopology(layout, blocks, mounts)
+			return layout, nodes, err
+		}
+	}
+	return deviceLayout{}, none, errors.New("running root is not the F1 OTA rootfs")
+}
+
+func runtimeAllowed() error {
+	var installed fwcheck.Metadata
+	if err := readTrustedJSON(firmwareMetadata, false, &installed); err != nil {
+		return err
+	}
+	seq, err := fwcheck.ReleaseSequence(installed.Version, installed.Flavor)
+	if err != nil || installed.Layout != recoveryLayout || installed.Board != "houzzkit-force1" {
+		return errors.New("cannot identify the running OTA firmware")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	_, nodes, err := normalOTALayout(ctx)
+	if err != nil {
+		return err
+	}
+	control, err := os.Open(nodes[3])
+	if err != nil {
+		return err
+	}
+	defer control.Close()
+	state, err := otarecovery.ReadBootControl(control)
+	if err != nil {
+		return err
+	}
+	if state.Phase != otarecovery.BootConfirmed || state.ConfirmedSequence != seq {
+		return errors.New("shared Docker and containerd storage is held until OTA confirmation")
+	}
+	return nil
+}
+
+func otaHealth(ctx context.Context) error {
+	for _, argv := range [][]string{
+		{"/usr/bin/systemctl", "is-active", "--quiet", "ssh.service", "htoold.service", "systemd-growfs-root.service"},
+		{"/usr/sbin/sshd", "-t"},
+	} {
+		// systemctl is-active succeeds if any of its arguments are active.
+		if argv[0] == "/usr/bin/systemctl" {
+			for _, service := range argv[3:] {
+				if err := exec.CommandContext(ctx, argv[0], argv[1], argv[2], service).Run(); err != nil {
+					return fmt.Errorf("OTA health check failed for %s", service)
+				}
+			}
+			continue
+		}
+		if err := exec.CommandContext(ctx, argv[0], argv[1:]...).Run(); err != nil {
+			return err
+		}
+	}
+	conn, err := (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "tcp", "127.0.0.1:22")
+	if err != nil {
+		return fmt.Errorf("OTA SSH listener health check failed: %w", err)
+	}
+	conn.Close()
+
+	// The device HTTPS certificate is locally generated. This check uses
+	// only the fixed loopback endpoint and does not follow redirects.
+	transport := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{
+		Transport: transport, Timeout: 5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://127.0.0.1/api/v1/setup/status", nil)
+	if err != nil {
+		return err
+	}
+	response, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("OTA workbench HTTPS health check failed: %w", err)
+	}
+	defer response.Body.Close()
+	var setup struct{ State string }
+	if response.StatusCode != http.StatusOK ||
+		json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&setup) != nil || setup.State != "complete" {
+		return errors.New("OTA workbench did not report an initialized device")
+	}
+
+	// Checking configuration and mounts leaves the two production stores
+	// closed. Starting either engine here could change shared metadata.
+	for _, component := range []string{"docker", "containerd"} {
+		out, err := exec.CommandContext(ctx, "/usr/local/libexec/houzzkit-containerd", "--check-userdata", component).CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("OTA %s storage check failed: %w: %s", component, err, strings.TrimSpace(string(out)))
+		}
+	}
+	if err := exec.CommandContext(ctx, "/usr/bin/dockerd", "--validate", "--config-file=/etc/docker/daemon.json").Run(); err != nil {
+		return fmt.Errorf("OTA Docker configuration validation failed: %w", err)
+	}
+	if err := exec.CommandContext(ctx, "/usr/bin/containerd", "--root", "/userdata/containerd", "config", "dump").Run(); err != nil {
+		return fmt.Errorf("OTA containerd configuration validation failed: %w", err)
+	}
+	return nil
+}
+
+func confirmDevice() error {
+	unlock, err := lockOTAMaintenance()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	var installed fwcheck.Metadata
+	if err := readTrustedJSON(firmwareMetadata, false, &installed); err != nil {
+		return err
+	}
+	if installed.Layout != recoveryLayout || installed.Board != "houzzkit-force1" {
+		return errors.New("this device has no OTA baseline")
+	}
+	sequence, err := fwcheck.ReleaseSequence(installed.Version, installed.Flavor)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+	layout, nodes, err := normalOTALayout(ctx)
+	if err != nil {
+		return err
+	}
+	if err := os.Mkdir(sharedControlDir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	if err := privateRootDirectory(sharedControlDir); err != nil {
+		return err
+	}
+	control, err := openOTABlock(nodes[3])
+	if err != nil {
+		return err
+	}
+	defer control.Close()
+	current, err := otarecovery.ReadBootControl(control)
+	if err != nil {
+		return err
+	}
+	if current.Phase == otarecovery.BootTrialUsed || current.Phase == otarecovery.BootRestored {
+		var task deviceTask
+		if err := readTrustedJSON(otaTask, true, &task); err != nil {
+			return err
+		}
+		target := task.Candidate
+		wantSequence := current.TrialSequence
+		if current.Phase == otarecovery.BootRestored {
+			target, wantSequence = task.Installed, current.ConfirmedSequence
+		}
+		if target.Version != installed.Version || target.SourceCommit != installed.SourceCommit ||
+			target.Flavor != installed.Flavor || target.Layout != installed.Layout || sequence != wantSequence ||
+			task.Control.TrialSequence != current.TrialSequence || task.Control.ConfirmedSequence != current.ConfirmedSequence ||
+			task.Control.ManifestSHA256 != current.ManifestSHA256 {
+			return errors.New("installed firmware does not match OTA boot task")
+		}
+		if current.Phase == otarecovery.BootTrialUsed {
+			reportOTA(task.Candidate.Version, "validating", 0, 0)
+			if err := otaHealth(ctx); err != nil {
+				return err
+			}
+			if len(task.Management) > 0 {
+				now, err := managementAddresses(ctx)
+				if err != nil {
+					return err
+				}
+				if !restoredManagementPath(task.Management, now) {
+					return errors.New("OTA 管理网口未恢复，暂不确认试启动")
+				}
+			}
+			if task.Network != nil && len(task.Network.Routes) > 0 {
+				now, err := currentManagementNetwork(ctx, task.Network.DNS)
+				if err != nil {
+					return err
+				}
+				if !task.Network.restored(now) {
+					return errors.New("OTA 默认路由或 DNS 尚未恢复，暂不确认试启动")
+				}
+			}
+			task.Result = "installed"
+		} else if task.Result == "" {
+			task.Result = "trial-failed"
+		}
+		task.Completed = true
+		if err := writeDeviceJSON(otaTask, task); err != nil {
+			return err
+		}
+		next := otarecovery.BootRecord{Generation: current.Generation + 1, Phase: otarecovery.BootConfirmed, ConfirmedSequence: sequence}
+		if err := otarecovery.CommitBootControl(control, current, next); err != nil {
+			return err
+		}
+		current = next
+	}
+	if current.Phase != otarecovery.BootConfirmed || current.ConfirmedSequence != sequence {
+		return errors.New("running firmware has not reached confirmed OTA state")
+	}
+	if err := writeDeviceJSON(otaControl, controlStatus{Layout: installed.Layout, Protocol: 1, State: "confirmed",
+		ConfirmedSequence: sequence, ConfirmedVersion: installed.Version, SourceCommit: installed.SourceCommit}); err != nil {
+		return err
+	}
+	// Geometry is measured from this device, including variable-sized userdata.
+	layout.Device.Board, layout.Device.Flavor, layout.Device.Layout, layout.Device.Architecture = installed.Board, installed.Flavor, installed.Layout, "arm64"
+	layout.Device.RecoveryVersion, layout.Device.RecoveryProtocol, layout.Device.ControlProtocol, layout.Device.DataSchema = 1, 1, 1, 1
+	layout.ReserveBytes = otaReserveBytes
+	if err := writeDeviceJSON(filepath.Join(provisionedOTA, "device.json"), layout); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(otaTask); err == nil {
+		// The confirmed control record is durable and the device remains
+		// able to restart the units on any subsequent boot.
+		if err := exec.CommandContext(ctx, "/usr/bin/systemctl", "--no-block", "start", "containerd.service", "docker.service").Run(); err != nil {
+			return fmt.Errorf("failed to queue confirmed container runtime startup: %w", err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := cleanCompletedTask(installed, current); err != nil {
+		return err
+	}
+	if _, err := os.Lstat("/etc/htool/ota-panel.json"); err == nil {
+		return exec.CommandContext(ctx, "/usr/bin/systemctl", "--no-block", "start", "htool-ota-panel.service").Run()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func cleanCompletedTask(installed fwcheck.Metadata, current otarecovery.BootRecord) error {
+	if _, err := os.Lstat(otaTask); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	var task deviceTask
+	if err := readTrustedJSON(otaTask, true, &task); err != nil {
+		return err
+	}
+	old := installed.Version == task.Installed.Version && installed.SourceCommit == task.Installed.SourceCommit
+	candidate := installed.Version == task.Candidate.Version && installed.SourceCommit == task.Candidate.SourceCommit
+	if !task.Completed {
+		// The task is stored before Ready is committed. A reboot in that
+		// window boots the old system with the original confirmed record.
+		generation := task.Control.Generation
+		if task.State.Phase != otarecovery.Ready || !old || current.ConfirmedSequence != task.Control.ConfirmedSequence ||
+			generation < 2 || (current.Generation != generation-1 && current.Generation != generation+1) {
+			return errors.New("unfinished OTA workspace does not match confirmed boot control")
+		}
+		task.Result = "handoff-interrupted"
+	}
+	if !old && !candidate {
+		return errors.New("completed OTA workspace does not match the running firmware")
+	}
+	if candidate {
+		task.Result = "installed"
+	} else if task.Result == "" || task.Result == "installed" {
+		task.Result = "trial-failed"
+	}
+	record := struct {
+		Version string `json:"version"`
+		Result  string `json:"result"`
+	}{task.Candidate.Version, task.Result}
+	reportOTA(task.Candidate.Version, "cleaning", 0, 0)
+	if err := writeDeviceJSON(sharedControlDir+"/last-result.json", record); err != nil {
+		return err
+	}
+	if entries, err := os.ReadDir(rollbackDir); err == nil {
+		if err := privateRootDirectory(rollbackDir); err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			switch entry.Name() {
+			case "rollback-boot.img", "rollback-rootfs.img", "rollback-boot.img.partial", "rollback-rootfs.img.partial":
+			default:
+				return errors.New("unexpected file in OTA rollback workspace")
+			}
+			if !entry.Type().IsRegular() {
+				return errors.New("unexpected file type in OTA rollback workspace")
+			}
+		}
+		for _, entry := range entries {
+			if err := os.Remove(filepath.Join(rollbackDir, entry.Name())); err != nil {
+				return err
+			}
+		}
+		if err := os.Remove(rollbackDir); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if task.Result != "handoff-interrupted" {
+		if err := removeStage(); err != nil {
+			return err
+		}
+	}
+	for _, name := range []string{"network.json", "docker-settings.json"} {
+		if err := os.Remove(filepath.Join(sharedControlDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if old {
+		if err := os.RemoveAll(filepath.Join(sharedControlDir, "onepanel")); err != nil {
+			return err
+		}
+	}
+	if err := removePendingTask(); err != nil {
+		return err
+	}
+	reportOTA(task.Candidate.Version, task.Result, 0, 0)
+	return nil
+}
+
+func trialDeadline() error {
+	// Rollback must still work if normal maintenance is unavailable. This
+	// path only reads the control partition. U-Boot decides the next boot.
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	_, nodes, err := findOTALayout(ctx)
+	if err != nil {
+		return err
+	}
+	control, err := os.Open(nodes[3])
+	if err != nil {
+		return err
+	}
+	record, err := otarecovery.ReadBootControl(control)
+	_ = control.Close()
+	if err != nil || record.Phase == otarecovery.BootTrialUsed {
+		return exec.CommandContext(ctx, "/usr/bin/systemctl", "--no-block", "reboot").Run()
+	}
+	return nil
+}

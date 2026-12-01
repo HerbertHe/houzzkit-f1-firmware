@@ -79,6 +79,7 @@ jobs:
       - name: Build and compress the flash image
         env:
           FLAVOR: ${{ inputs.flavor }}
+          HOUZZKIT_OTA_BASELINE: ${{ vars.HOUZZKIT_OTA_BASELINE || '1' }}
           FIRMWARE_VERSION: ${{ inputs.firmware_version }}
         run: bash .github/scripts/build-firmware.sh "$FLAVOR"
 

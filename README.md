@@ -140,7 +140,7 @@ Ubuntu 和 Armbian 共用随系统常驻的 [htoold](htool) 工作台和首启�
 2. 没有 DHCP 时，可网线直连。将电脑的直连网口设为 `192.168.55.2/24`，网关留空，再打开 `https://192.168.55.1:443`。设备生成自签名 HTTPS 证书，在确认设备身份后处理浏览器提示。
 3. 在第一步为 `root` 设置管理员密码，第二步创建普通用户。完成页会给出 SSH 命令和工作台入口。用普通用户的密码登录，需要管理权限时执行 `su -` 并输入管理员密码。
 
-两种固件首次启动会生成各自的系统身份和 SSH 主机密钥。双网口均使用 DHCP，管理口保留直连地址。
+两种固件首次启动会生成各自的系统身份和 SSH 主机密钥。板载双网口由 systemd-networkd 管理并使用 DHCP，管理口保留直连地址。
 
 HTTP 80 会跳转到 HTTPS 443，密码仅通过 HTTPS 提交。网页服务监听各网口，首启无配对码，首个成功提交创建账号。设置完成前，请只连接可信网络。注册完成后会锁定，重启后继续保持。两种固件均禁止 `root` 直接通过 SSH 登录。 [首启排查与恢复](docs/htool-first-boot.md)
 
@@ -156,15 +156,19 @@ Ubuntu 和 Armbian 均预装 Docker 和 Compose v2，1Panel 由用户自行安�
 
 两套固件的 Docker 防火墙工具使用 `iptables-nft` 和 `ip6tables-nft`。containerd 优先使用管理员已配置的数据路径。默认数据路径位于 OverlayFS 时，启动脚本会使用独立挂载且可写的 ext4 `/userdata/containerd`。挂载不符合要求时，containerd 会报错并暂停启动。Docker 的 `data-root` 仍由 Docker 自身配置。 [1Panel 安装前的 Docker 验证](docs/docker-hardware-passthrough.md#安装-1panel-前验证-docker)
 
+使用 1Panel v2 官方方式安装后，刷新 htool 工作台即可看到 **1Panel** 菜单。点击右侧外链图标，在新标签打开 1Panel 的安全登录页。链接沿用当前 htool 页面使用的协议和主机名或 IP，仅替换为 1Panel 配置的端口和安全入口路径。htool 默认使用 HTTPS，因此 1Panel 也需要在对应端口提供 HTTPS，并接受当前访问设备的主机名或 IP。未安装 1Panel 时，工作台隐藏菜单。
+
+工作台图标使用 Iconify 收录的 [Lucide](https://icon-sets.iconify.design/lucide/)，随固件离线提供。 [图标许可证](htool/LUCIDE-LICENSE)
+
 工作台的陶土色配色、侧栏和卡片布局参考了 **7Dollar**。 [itsmaiGe/luci-theme-7dollar](https://github.com/itsmaiGe/luci-theme-7dollar)
 
 ### 固件更新与 OTA
 
 当前 Ubuntu 和 Armbian 固件通过 USB 整包安装或升级。工作台会按本机发行版检查正式 Release，显示版本和 USB 下载链接。
 
-固定 GPT 配置会在全新 USB 安装时初始化独立的 eMMC `userdata`，并将首启状态、系统身份检查点、用户家目录、SSH/HTTPS 密钥、Zigbee 映射及 Docker 和 containerd 数据放入该分区。`/srv` 和 `/opt/1panel` 仍使用原访问路径，底层数据保存在 `userdata`。该配置属于 OTA 基线，当前正式构建继续使用 USB 布局。
+固定 GPT 配置会在全新 USB 安装时初始化独立的 eMMC `userdata`，并将首启状态、系统身份检查点、用户家目录、SSH/HTTPS 密钥、Zigbee 映射及 Docker 和 containerd 数据放入该分区。`/srv` 和 `/opt/1panel` 仍使用原访问路径，底层数据保存在 `userdata`。Ubuntu 和 Armbian 的默认构建同时打包专用控制分区、独立 Recovery 和试启动确认服务。旧 USB 布局的设备需通过 USB 刷入这一基线，才能在工作台安装后续同发行版的 OTA。 支持新版固件检查逻辑的设备会在工作台显示 USB 下载入口。手动进入 Recovery 且没有 OTA 任务时，设备进入 Rockchip USB Loader，可使用README 中的刷机工具接管，或断电后重新开机。
 
-工作台已支持具备 Recovery OTA 配置的设备进行空间预检、下载续传和暂存清理。清单来自固定 GitHub 仓库的正式 Release，分卷和镜像均做 SHA-256 校验。在线安装仍待接通独立 Recovery 与 U-Boot 启动控制，并实机验证正常升级与断电回滚。届时，旧固件需通过 USB 全新刷入首个支持 OTA 的版本。之后的 OTA 保留本机数据和凭据。 [固件更新与回滚方案](docs/firmware-update-rollback.md)
+工作台已支持具备 Recovery OTA 配置的设备进行空间预检、下载续传和暂存清理。清单来自固定 GitHub 仓库的正式 Release，分卷和镜像均做 SHA-256 校验。具备此配置的设备可在工作台确认安装并重启，Recovery 写盘后由正常系统确认试启动。试启动通过工作台 HTTPS、SSH 监听、管理网络和容器运行时配置及挂载检查后才确认。确认记录写入后才启动 Docker 和 containerd。若容器的数据或 Compose 文件仍在待覆盖的根分区，OTA 会在预检中列出相关路径并暂停。工作台会推送检查、下载字节数、校验和重启状态。用户可离开页面，下载继续在后台进行。升级时设备会自动重启，已打开的工作台会自动重连。重新登录后可查看确认或回滚结果。后续 OTA 保留 userdata 中的数据和设备凭据，并恢复支持的 Docker 镜像源、代理、DNS、地址池与日志选项。试启动会复核升级前存在的管理地址、默认路由和可用 DNS。首刷和 OTA 刷入的 ext4 根文件系统在启动时扩到固定 GPT 根分区的边界。手动安装的 APT 软件和其他未受管的根分区配置需在升级后恢复。兼容的 1Panel v2 ARM64 原生安装可随 OTA 恢复原版本的程序和服务。程序恢复完成后沿用原有面板数据及服务启用状态。工作台显示兼容性和恢复结果，也可单独重试。恢复出厂的预览会列出受管 1Panel 的安装和数据清理范围，完成后可用官方安装器重新安装。OTA 发现自定义宿主机防火墙配置或正在运行的受检防火墙服务时会暂停，并指出具体配置或服务。OTA 下载前会报告受管账号和网络配置问题。Recovery 保留对 Netplan、systemd-networkd 和 systemd-resolved 配置的修改，试启动核对原有管理网口地址。维护日志和最近三次硬件启动报告会跨 OTA 保留。Ubuntu 与 Armbian 成品的 USB 首刷、在线安装及断电回滚需在 F1 上实测。 [固件更新与回滚方案](docs/firmware-update-rollback.md)
 
 ### GitHub Actions
 

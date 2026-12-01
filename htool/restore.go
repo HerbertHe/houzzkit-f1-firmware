@@ -652,7 +652,23 @@ func restoreArchive(ctx context.Context, stateDir, id string, file *os.File, pla
 		if !realDirectory(filepath.Dir(c.Target)) || !realDirectory(c.Stage) {
 			return nil, errors.New("还原暂存或目标父目录发生变化")
 		}
-		if metadata := rootMetadata[c.ID]; metadata != nil {
+		metadata := rootMetadata[c.ID]
+		if c.Target == hostDataPath("/srv") {
+			// The target controls access to the shared application directory.
+			// Restore archive permissions only for entries below it.
+			metadata = &portable.DirectoryMetadata{UID: 0, GID: 0, Mode: 0755}
+			if c.HadDirectory {
+				var err error
+				metadata, err = readDirectoryMetadata(c.Target)
+				if err != nil {
+					return nil, err
+				}
+				if metadata.UID != 0 || metadata.Mode&0700 != 0700 || metadata.Mode&0002 != 0 {
+					return nil, errors.New("/srv 入口须由 root 管理且其他用户不可写；可以使用业务组或 ACL")
+				}
+			}
+		}
+		if metadata != nil {
 			if err := applyDirectoryMetadata(c.Stage, metadata); err != nil {
 				return nil, err
 			}

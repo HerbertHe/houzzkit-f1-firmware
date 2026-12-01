@@ -67,7 +67,7 @@ func redirectHTTPS(w http.ResponseWriter, r *http.Request) {
 	}
 	path := "/"
 	switch r.URL.Path {
-	case "/welcome", "/login", "/hardware/boot-checks", "/firmware", "/storage", "/logs":
+	case "/welcome", "/login", "/hardware/boot-checks", "/firmware", "/storage", "/logs", panelPagePath:
 		path = r.URL.Path
 	}
 	http.Redirect(w, r, "https://"+host+path, http.StatusTemporaryRedirect)
@@ -184,11 +184,11 @@ func (h webHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			h.hardware(w, r, operation)
 		}
-	case "/style.css", "/app.js", "/login.js", "/workspace.js", "/hardware.js", "/maintenance.js", "/firmware.js":
+	case "/style.css", "/app.js", "/login.js", "/workspace.js", "/hardware.js", "/maintenance.js", "/firmware.js", "/icons.svg":
 		if allowMethod(w, r, http.MethodGet, http.MethodHead) {
 			http.ServeFileFS(w, r, assets, "web"+r.URL.Path)
 		}
-	case "/", "/welcome", "/login", "/hardware/boot-checks", "/firmware", "/storage", "/logs", "/api/v1/workbench":
+	case "/", "/welcome", "/login", "/hardware/boot-checks", "/firmware", "/storage", "/logs", panelPagePath, "/api/v1/workbench":
 		if allowMethod(w, r, http.MethodGet, http.MethodHead) {
 			h.page(w, r)
 		}
@@ -254,8 +254,10 @@ func (h webHandler) page(w http.ResponseWriter, r *http.Request) {
 		http.ServeFileFS(w, r, assets, "web/login.html")
 	case path == "/welcome" || path == "/login":
 		http.Redirect(w, r, "/", http.StatusFound)
+	case path == panelPagePath:
+		servePanelLogin(w, r)
 	default:
-		http.ServeFileFS(w, r, assets, "web/workspace.html")
+		serveWorkspace(w, r)
 	}
 }
 

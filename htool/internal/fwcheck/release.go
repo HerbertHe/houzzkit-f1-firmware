@@ -17,6 +17,8 @@ import (
 const Repository = "HerbertHe/houzzkit-f1-firmware"
 const ReleasesURL = "https://github.com/" + Repository + "/releases"
 const board = "houzzkit-force1"
+const legacyLayout = "rockchip-gpt-single-rootfs-v1"
+const otaLayout = "rockchip-gpt-recovery-ota-v1"
 
 var versionTag = regexp.MustCompile(`^houzzkit-firmware-(ubuntu|armbian)-([0-9]{4}_[0-9]{2}_[0-9]{2})(?:_([1-9][0-9]*))?$`)
 
@@ -52,14 +54,15 @@ type Download struct {
 }
 
 type Candidate struct {
-	Version   string     `json:"version"`
-	URL       string     `json:"url"`
-	Published string     `json:"published"`
-	Notes     string     `json:"notes,omitempty"`
-	Bytes     int64      `json:"bytes,omitempty"`
-	Parts     int        `json:"parts,omitempty"`
-	Downloads []Download `json:"downloads,omitempty"`
-	OTA       bool       `json:"ota,omitempty"`
+	Version     string     `json:"version"`
+	URL         string     `json:"url"`
+	Published   string     `json:"published"`
+	Notes       string     `json:"notes,omitempty"`
+	Bytes       int64      `json:"bytes,omitempty"`
+	Parts       int        `json:"parts,omitempty"`
+	Downloads   []Download `json:"downloads,omitempty"`
+	OTA         bool       `json:"ota,omitempty"`
+	USBRequired bool       `json:"usbRequired,omitempty"`
 }
 
 type Report struct {
@@ -90,6 +93,19 @@ func parseVersion(tag string) (version, bool) {
 		}
 	}
 	return v, true
+}
+
+// ReleaseSequence is the monotonic per-flavor sequence used by Recovery.
+func ReleaseSequence(tag, flavor string) (uint64, error) {
+	v, ok := parseVersion(tag)
+	if !ok || v.flavor != flavor || v.serial >= 1000000 {
+		return 0, errors.New("invalid OTA release sequence")
+	}
+	day, err := strconv.ParseUint(strings.ReplaceAll(v.day, "_", ""), 10, 64)
+	if err != nil {
+		return 0, err
+	}
+	return day*1000000 + v.serial + 1, nil
 }
 
 func (v version) newerThan(other version) bool {
@@ -285,12 +301,17 @@ func Check(ctx context.Context, client *http.Client, installed Metadata) (Report
 		}
 		return Report{}, err
 	}
-	if meta.Version != latest.Tag || meta.Flavor != installed.Flavor || meta.Board != board ||
-		meta.Layout == "" || installed.Layout != "" && meta.Layout != installed.Layout {
+	if meta.Version != latest.Tag || meta.Flavor != installed.Flavor || meta.Board != board || meta.Layout == "" {
 		return report, nil
 	}
+	if installed.Layout != "" && meta.Layout != installed.Layout {
+		if installed.Board != board || installed.Layout != legacyLayout || meta.Layout != otaLayout {
+			return report, nil
+		}
+		candidate.USBRequired = true
+	}
 	candidate.Bytes, candidate.Parts, candidate.Downloads = bytes, parts, downloads
-	candidate.OTA = hasOTAManifest(latest)
+	candidate.OTA = installed.Layout == otaLayout && meta.Layout == installed.Layout && hasOTAManifest(latest)
 	current, ok := parseVersion(installed.Version)
 	switch {
 	case !ok || current.flavor != newest.flavor || installed.Board == "" || installed.Layout == "":

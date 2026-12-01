@@ -76,6 +76,36 @@ func TestCheckKeepsReleaseLinkWhenPartsOrLayoutDoNotMatch(t *testing.T) {
 	}
 }
 
+func TestCheckOffersUSBAcrossOTABaselineTransition(t *testing.T) {
+	const currentTag = "houzzkit-firmware-ubuntu-2026_11_26"
+	target := fixture(currentTag + "_1")
+	target.Assets = append(target.Assets, asset{Name: "manifest.json", Size: 128, State: "uploaded"})
+	client := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "api.github.com" {
+			return response(http.StatusOK, []release{target}), nil
+		}
+		return response(http.StatusOK, Metadata{Flavor: "ubuntu", Board: board, Layout: otaLayout, Version: target.Tag}), nil
+	})}
+	for _, tc := range []struct {
+		layout   string
+		usb, ota bool
+	}{
+		{legacyLayout, true, false},
+		{otaLayout, false, true},
+	} {
+		t.Run(tc.layout, func(t *testing.T) {
+			local := Metadata{Flavor: "ubuntu", Board: board, Layout: tc.layout, Version: currentTag}
+			report, err := Check(context.Background(), client, local)
+			candidate := report.Candidate
+			if err != nil || report.State != "available" || candidate == nil ||
+				candidate.USBRequired != tc.usb || candidate.OTA != tc.ota ||
+				candidate.Parts != 2 || len(candidate.Downloads) != 3 {
+				t.Fatalf("report %+v, candidate %+v, error %v", report, candidate, err)
+			}
+		})
+	}
+}
+
 func TestCheckRejectsIncompletePagination(t *testing.T) {
 	client := &http.Client{Transport: transportFunc(func(req *http.Request) (*http.Response, error) {
 		resp := response(http.StatusOK, []release{})

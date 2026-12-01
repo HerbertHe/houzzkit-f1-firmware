@@ -35,6 +35,7 @@ obj-y += chip_info.o
 ifndef CONFIG_SUPPORT_USBPLUG
 obj-y += lowlevel_init.o
 obj-y += boot_mode.o
+obj-$(CONFIG_HOUZZKIT_F1_OTA_BOOT) += houzzkit_ota.o
 obj-y += boot_rkimg.o
 obj-y += board.o
 obj-y += iomem.o

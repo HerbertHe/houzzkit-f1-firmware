@@ -697,6 +697,18 @@ static int mmc_send_ext_csd(struct mmc *mmc, u8 *ext_csd)
 	return err;
 }
 
+#ifdef CONFIG_HOUZZKIT_F1_OTA_BOOT
+/* EXT_CSD[33] CACHE_CTRL must be clear for a boot control write whose
+ * durability is inferred from the block command and its read-back.
+ */
+bool mmc_ota_cache_disabled(struct mmc *mmc)
+{
+	ALLOC_CACHE_ALIGN_BUFFER(u8, ext_csd, MMC_MAX_BLOCK_LEN);
+
+	return !mmc_send_ext_csd(mmc, ext_csd) && !(ext_csd[33] & 1);
+}
+#endif
+
 static int mmc_poll_for_busy(struct mmc *mmc, u8 send_status)
 {
 	struct mmc_cmd cmd;

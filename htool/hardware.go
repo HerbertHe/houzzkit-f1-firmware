@@ -359,7 +359,11 @@ func runHardware(listener net.Listener) error {
 	if err != nil {
 		return err
 	}
-	m := &hardwareManager{stateDir: hardwareStateDir, configDir: hardwareConfigDir(), recording: true, alias: coordinatorAlias,
+	stateDir := hardwareStateDir
+	if usesUserdataProfile() {
+		stateDir = userdataLogs + "/hardware"
+	}
+	m := &hardwareManager{stateDir: stateDir, configDir: hardwareConfigDir(), recording: true, alias: coordinatorAlias,
 		ownedLink: filepath.Join(hardwareRuntimeDir, "coordinator"), inventory: serialInventory}
 	ready := make(chan struct{})
 	serverErr := make(chan error, 1)

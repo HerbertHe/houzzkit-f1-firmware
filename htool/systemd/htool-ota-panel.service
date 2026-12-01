@@ -1,0 +1,11 @@
+[Unit]
+Description=Activate restored 1Panel after Houzzkit OTA confirmation
+RequiresMountsFor=/userdata
+After=htool-ota-confirm.service docker.service
+ConditionPathExists=/etc/htool/ota-panel.json
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/local/bin/htoold activate-ota-panel
+TimeoutStartSec=50s

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"log"
 	"math/big"
 	"net"
@@ -178,8 +179,32 @@ func runAccounts(listener net.Listener) error {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "ota-panel-status" {
+		status, _ := inspectOTAPanel("/")
+		_ = json.NewEncoder(os.Stdout).Encode(status)
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "activate-ota-panel" {
+		if err := activateOTAPanel(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "check-ota-identity" {
+		if err := checkLiveOTAIdentity(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 2 && (os.Args[1] == "capture-ota-identity" || os.Args[1] == "restore-ota-identity") {
 		if err := offlineOTAIdentity(os.Args[1] == "restore-ota-identity"); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "check-panel-userdata" {
+		if err := checkPanelUserdata(); err != nil {
 			log.Fatal(err)
 		}
 		return

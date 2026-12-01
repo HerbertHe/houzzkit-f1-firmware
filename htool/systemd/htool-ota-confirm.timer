@@ -1,0 +1,8 @@
+[Unit]
+Description=Check Houzzkit OTA startup and retry confirmation
+
+[Timer]
+OnBootSec=30s
+
+[Install]
+WantedBy=timers.target

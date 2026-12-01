@@ -119,7 +119,7 @@ func TestPackVerifyAndPreflight(t *testing.T) {
 		return &http.Response{StatusCode: 200, ContentLength: int64(len(original)),
 			Body: io.NopCloser(strings.NewReader(string(original)))}, nil
 	})}
-	if err := downloadAssets(context.Background(), client, release, manifest, func(uint64) error { return nil }); err != nil {
+	if err := downloadAssets(context.Background(), client, release, manifest, func(uint64) error { return nil }, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if requests != 1 {

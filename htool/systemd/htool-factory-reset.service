@@ -12,6 +12,7 @@ StateDirectory=htool-maintenance
 StateDirectoryMode=0700
 UMask=0077
 ProtectSystem=yes
+ReadWritePaths=/usr/bin /usr/local/bin
 NoNewPrivileges=yes
 TimeoutStartSec=16min
 

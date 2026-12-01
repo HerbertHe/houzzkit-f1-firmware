@@ -19,6 +19,8 @@ NETWORK_CONFIGURATION = {
         f"[Match]\nPath={path}\n\n[Link]\nNamePolicy=\nName={name}\nMACAddressPolicy=persistent\n"
     for name, path in BOARD_ETHERNET.items()
 }
+NM_BOARD_CONFIG = "/etc/NetworkManager/conf.d/99-houzzkit-wired.conf"
+NM_BOARD_POLICY = "[device-houzzkit-wired]\nmatch-device=interface-name:eno1;interface-name:eno2\nmanaged=0\n"
 NETWORK_LINKS = (
     "multi-user.target.wants/systemd-networkd.service",
     "sysinit.target.wants/systemd-resolved.service",
@@ -56,6 +58,7 @@ UNITS = {
     "/usr/lib/systemd/system/htool-restore-recovery.service": ("Before=docker.service",),
     "/usr/lib/systemd/system/htool-factory-reset.service": (
         "ConditionPathExists=/var/lib/htool-maintenance/factory-reset.json",
+        "ProtectSystem=yes", "ReadWritePaths=/usr/bin /usr/local/bin",
     ),
     "/usr/lib/systemd/system/docker.service.d/10-htool-hardware.conf": (
         "After=htool-hardware.service",
@@ -136,6 +139,14 @@ def prepare(root, flavor):
         resolver.symlink_to(RESOLVER)
 
     if flavor == "ubuntu":
+        nm_policy = root / NM_BOARD_CONFIG.lstrip("/")
+        nm_policy.parent.mkdir(parents=True, exist_ok=True)
+        nm_policy.write_text(NM_BOARD_POLICY)
+        nm_policy.chmod(0o644)
+        interfaces = root / "etc/network/interfaces"
+        for path in (interfaces, *interfaces.with_name("interfaces.d").glob("*")):
+            if path.is_file() and re.search(r"(?m)^\s*iface\s+eno[12](?:\s|$)", path.read_text()):
+                raise ValueError(f"{path}: board Ethernet is reserved for networkd")
         # This is an offline image after the APT subprocess has exited.
         # Drop the snapshot's stale locks, archives and indexes.
         archives = root / "var/cache/apt/archives"
@@ -260,13 +271,38 @@ def verify(root, flavor, image):
     _, details = image_metadata(image, "/var/lib/dbus/machine-id")
     if 'Fast link dest: "/etc/machine-id"' not in details:
         raise ValueError("D-Bus must share the system machine ID")
-    for path, config in NETWORK_CONFIGURATION.items():
+    configs = dict(NETWORK_CONFIGURATION)
+    if flavor == "ubuntu":
+        configs[NM_BOARD_CONFIG] = NM_BOARD_POLICY
+    for path, config in configs.items():
         packed = subprocess.run(
             ["debugfs", "-R", f"cat {path}", str(image)],
             check=True, capture_output=True, text=True,
         )
         if packed.stdout != config:
-            raise ValueError(f"{path}: onboard Ethernet naming rule differs in the image")
+            raise ValueError(f"{path}: board network configuration differs in the image")
+    fixed_layout = root / "usr/lib/systemd/system/docker.service.d/20-houzzkit-userdata.conf"
+    if fixed_layout.is_file():
+        packed_fstab = subprocess.run(
+            ["debugfs", "-R", "cat /etc/fstab", str(image)],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        entries = [line.split() for line in packed_fstab.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+        for mountpoint in ("/", "/userdata"):
+            matches = [entry for entry in entries if len(entry) >= 4 and entry[1] == mountpoint]
+            if len(matches) != 1 or matches[0][2] != "ext4" or "x-systemd.growfs" not in matches[0][3].split(","):
+                raise ValueError(f"{mountpoint}: packed ext4 must enable automatic filesystem growth")
+    docker_baseline = "/etc/htool/ota-docker-defaults.json"
+    if (root / docker_baseline.lstrip("/")).is_file():
+        metadata, _ = image_metadata(image, docker_baseline)
+        if metadata != (0, 0, 0o600):
+            raise ValueError("packed Docker OTA baseline must be private to root")
+        packed = subprocess.run(
+            ["debugfs", "-R", f"cat {docker_baseline}", str(image)],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        if json.loads(packed) != json.loads((root / "etc/docker/daemon.json").read_text()):
+            raise ValueError("packed Docker OTA baseline differs from stock daemon configuration")
     for link in NETWORK_LINKS:
         if not (root / "etc/systemd/system" / link).is_symlink():
             raise ValueError(f"{link}: expected a link enabling the network service")

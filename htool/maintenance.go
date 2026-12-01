@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/otarecovery"
 	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/portable"
 )
 
@@ -39,10 +40,13 @@ type maintenanceGrant struct {
 }
 
 type maintenance struct {
-	dir    string
-	logs   maintenanceLogs
-	mu     sync.Mutex
-	grants map[string]maintenanceGrant
+	dir                string
+	logs               maintenanceLogs
+	mu                 sync.Mutex
+	grants             map[string]maintenanceGrant
+	otaDownload        string
+	otaDownloadStarted time.Time
+	otaDownloadFailure otarecovery.Progress
 }
 
 func newMaintenance(dir string) (*maintenance, error) {
@@ -53,12 +57,18 @@ func newMaintenance(dir string) (*maintenance, error) {
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
 		return nil, errors.New("maintenance state directory must be private")
 	}
-	for _, child := range []string{"jobs", "uploads", "logs"} {
+	for _, child := range []string{"jobs", "uploads"} {
 		if err := os.MkdirAll(filepath.Join(dir, child), 0700); err != nil {
 			return nil, err
 		}
 	}
-	return &maintenance{dir: dir, logs: maintenanceLogs{dir: filepath.Join(dir, "logs")}, grants: make(map[string]maintenanceGrant)}, nil
+	logDir := filepath.Join(dir, "logs")
+	if dir == maintenanceDir && usesUserdataProfile() {
+		logDir = userdataLogs + "/maintenance"
+	} else if err := os.MkdirAll(logDir, 0700); err != nil {
+		return nil, err
+	}
+	return &maintenance{dir: dir, logs: maintenanceLogs{dir: logDir}, grants: make(map[string]maintenanceGrant)}, nil
 }
 
 func (m *maintenance) lock() (func(), error) {
@@ -229,8 +239,17 @@ func (m *maintenance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		maintenanceError(w, errors.New("正在恢复出厂，请等待重启完成"))
 		return
 	}
+	if r.Method == http.MethodPost && !strings.HasPrefix(r.URL.Path, "/api/v1/firmware/ota/") &&
+		resetPending("/userdata/.houzzkit-ota-control/task.json") {
+		maintenanceError(w, errors.New("固件更新正在处理，请等待更新确认或恢复完成"))
+		return
+	}
 	switch r.URL.Path {
-	case "/api/v1/firmware/ota", "/api/v1/firmware/ota/preflight", "/api/v1/firmware/ota/stage", "/api/v1/firmware/ota/discard":
+	case panelConfigPath:
+		servePanelConfig(w, r)
+	case otaProgressURL:
+		m.firmwareProgress(w, r)
+	case "/api/v1/firmware/ota", "/api/v1/firmware/ota/preflight", "/api/v1/firmware/ota/stage", "/api/v1/firmware/ota/install", "/api/v1/firmware/ota/discard", "/api/v1/firmware/ota/retry-panel":
 		m.firmwareOTA(w, r)
 	case "/api/v1/storage/reset-preview", "/api/v1/storage/reset":
 		m.factoryReset(w, r, owner)

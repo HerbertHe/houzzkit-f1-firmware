@@ -15,20 +15,34 @@
     <a class="brand" href="/">htoold</a>
     <p class="device">HOUZZkit Force1</p>
     <nav aria-label="工作台">
-      <a href="/">设备映射</a>
-      <a href="/hardware/boot-checks">启动检查</a>
-      <a href="/storage">数据与存储</a>
-      <a href="/logs">日志</a>
-      <a href="/firmware">固件更新</a>
+      <a href="/"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#usb"></use></svg>设备映射</a>
+      <a href="/hardware/boot-checks"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#list-checks"></use></svg>启动检查</a>
+      <a href="/storage"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#database"></use></svg>数据与存储</a>
+      <a href="/logs"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#scroll-text"></use></svg>日志</a>
+      <a href="/firmware"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#package-check"></use></svg>固件更新</a>
+      {{if .PanelInstalled}}
+      <a class="external-menu" href="/1panel" target="_blank" rel="noopener noreferrer" aria-label="在新标签打开 1Panel" title="在新标签打开">
+        <svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#panels-top-left"></use></svg>
+        <span>1Panel</span>
+        <svg class="action-icon external-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#external-link"></use></svg>
+      </a>
+      {{end}}
     </nav>
   </aside>
   <div class="workbench-content">
     <header class="topbar">
       <div><strong id="hostname">HOUZZkit Force1</strong><span id="firmware" class="device"></span></div>
-      <button id="sign-out" type="button">退出登录</button>
+      <button id="sign-out" type="button" class="action-button icon-button" title="退出登录" aria-label="退出登录"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#log-out"></use></svg></button>
     </header>
     <main>
       <p id="message" role="status"></p>
+      <aside id="ota-progress-banner" class="account ota-progress" hidden>
+        <p id="ota-progress-status" role="status"></p>
+        <progress id="ota-progress-meter" aria-label="固件下载进度" hidden></progress>
+        <span id="ota-progress-count" hidden></span>
+        <a id="ota-progress-login" href="/login" hidden>重新登录</a>
+        <a id="ota-progress-discovery" href="https://houzzkit.local/firmware" hidden>通过 houzzkit.local 打开</a>
+      </aside>
       <section data-route="/">
         <h1>设备映射</h1>
         <article class="account">
@@ -39,9 +53,9 @@
             <select id="coordinator"><option value="">请选择设备</option></select>
             <p class="rule" id="candidate-details"></p>
             <footer>
-              <button id="mapping-refresh" type="button">刷新列表</button>
-              <button id="mapping-unbind" type="button" disabled>解除绑定</button>
-              <button id="mapping-bind" class="primary" type="button" disabled>绑定设备</button>
+              <button id="mapping-refresh" type="button" class="action-button icon-button" title="刷新列表" aria-label="刷新列表"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#refresh-cw"></use></svg></button>
+              <button id="mapping-unbind" type="button" disabled class="action-button"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#link"></use></svg><span class="button-label">解除绑定</span></button>
+              <button id="mapping-bind" class="action-button primary" type="button" disabled><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#link"></use></svg><span class="button-label">绑定设备</span></button>
             </footer>
           </div>
         </article>
@@ -52,8 +66,8 @@
 devices:
   - "/dev/zigbee_dongle:/dev/zigbee:rw"</code></pre>
           <footer>
-            <a class="button" href="https://github.com/HerbertHe/houzzkit-f1-firmware/blob/main/docs/docker-hardware-passthrough.md">直通指南</a>
-            <button id="copy-compose" type="button">复制</button>
+            <a class="button action-button" href="https://github.com/HerbertHe/houzzkit-f1-firmware/blob/main/docs/docker-hardware-passthrough.md"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#book-open"></use></svg>直通指南</a>
+            <button id="copy-compose" type="button" class="action-button icon-button" title="复制" aria-label="复制"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#copy"></use></svg></button>
           </footer>
         </article>
       </section>
@@ -67,7 +81,7 @@ devices:
             <dl class="check-list" id="boot-check-list"></dl>
           </div>
           <footer id="report-actions" hidden>
-            <button id="report-refresh" type="button">重新读取</button>
+            <button id="report-refresh" type="button" class="action-button icon-button" title="重新读取" aria-label="重新读取"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#refresh-cw"></use></svg></button>
           </footer>
         </article>
       </section>
@@ -79,8 +93,8 @@ devices:
           <select id="backup-profile"><option value="config">仅配置</option><option value="full">完整用户数据</option></select>
           <p class="note">归档未加密，可能包含应用凭据。下载后请在电脑核验。</p>
           <footer>
-            <button type="button" id="backup-preview">预览</button>
-            <button type="button" id="backup-download" class="primary">下载备份</button>
+            <button type="button" id="backup-preview" class="action-button icon-button" title="预览" aria-label="预览"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#eye"></use></svg></button>
+            <button type="button" id="backup-download" class="action-button primary"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#download"></use></svg><span class="button-label">下载备份</span></button>
           </footer>
           <ul id="backup-items" aria-live="polite"></ul>
         </article>
@@ -88,17 +102,17 @@ devices:
           <h2>还原</h2>
           <label for="restore-file">本地备份归档</label>
           <input id="restore-file" type="file" accept=".gz,.tar.gz,application/gzip">
-          <footer><button type="button" id="restore-upload">上传并核验</button></footer>
+          <footer><button type="button" id="restore-upload" class="action-button"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#upload"></use></svg><span class="button-label">上传并核验</span></button></footer>
           <progress id="restore-progress" hidden></progress>
           <p class="note" id="restore-platform"></p>
           <div id="restore-items"></div>
           <p><label><input type="checkbox" id="restore-overwrite"> 替换所选的冲突目录并保留旧副本</label></p>
-          <footer><button type="button" id="restore-start" class="primary" disabled>执行还原</button></footer>
+          <footer><button type="button" id="restore-start" class="action-button primary" disabled><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#rotate-cw"></use></svg><span class="button-label">执行还原</span></button></footer>
         </article>
         <article class="account">
           <h2>恢复出厂</h2>
           <p class="note">清除本机受管账号、配置与应用数据。请先在设备外核验备份。</p>
-          <footer><button type="button" id="reset-preview">查看清理范围</button></footer>
+          <footer><button type="button" id="reset-preview" class="action-button"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#eye"></use></svg><span class="button-label">查看清理范围</span></button></footer>
           <div id="reset-details" hidden>
             <h3>将清理的账号和路径</h3>
             <ul id="reset-items"></ul>
@@ -106,7 +120,7 @@ devices:
             <p><label><input id="reset-backup" type="checkbox"> 已在电脑或外部介质核验备份</label></p>
             <label for="reset-phrase">输入「恢复出厂」</label>
             <input id="reset-phrase" type="text" autocomplete="off">
-            <footer><button type="button" id="reset-confirm">确认恢复出厂</button></footer>
+            <footer><button type="button" id="reset-confirm" class="action-button"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#rotate-cw"></use></svg><span class="button-label">确认恢复出厂</span></button></footer>
           </div>
         </article>
         <article class="account">
@@ -133,13 +147,13 @@ devices:
           <label for="log-boot">启动批次</label>
           <input id="log-boot" type="text">
           <footer>
-            <button type="button" id="log-refresh">查询</button>
-            <button type="button" id="log-export">备份日志</button>
-            <button type="button" id="log-clear">清除受管日志</button>
+            <button type="button" id="log-refresh" class="action-button icon-button" title="查询" aria-label="查询"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#search"></use></svg></button>
+            <button type="button" id="log-export" class="action-button"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#download"></use></svg><span class="button-label">备份日志</span></button>
+            <button type="button" id="log-clear" class="action-button"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#x"></use></svg><span class="button-label">清除受管日志</span></button>
           </footer>
           <p id="log-status" class="note" role="status"></p>
           <pre id="log-records"></pre>
-          <footer><button type="button" id="log-more" hidden>加载更多</button></footer>
+          <footer><button type="button" id="log-more" hidden class="action-button icon-button" title="加载更多" aria-label="加载更多"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#chevron-down"></use></svg></button></footer>
         </article>
       </section>
       <dialog id="maintenance-auth">
@@ -149,8 +163,8 @@ devices:
           <label for="maintenance-password">管理员密码</label>
           <input id="maintenance-password" type="password" autocomplete="current-password">
           <footer>
-            <button type="button" id="maintenance-cancel">取消</button>
-            <button type="button" id="maintenance-confirm" class="primary">确认</button>
+            <button type="button" id="maintenance-cancel" class="action-button"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#x"></use></svg><span class="button-label">取消</span></button>
+            <button type="button" id="maintenance-confirm" class="action-button primary"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#check"></use></svg><span class="button-label">确认</span></button>
           </footer>
         </article>
       </dialog>
@@ -167,7 +181,7 @@ devices:
           </dl>
           <p id="firmware-status" class="note" role="status">正在读取固件信息…</p>
           <footer>
-            <button type="button" id="firmware-check" class="primary" disabled>检查更新</button>
+            <button type="button" id="firmware-check" class="action-button primary" disabled><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#search"></use></svg><span class="button-label">检查更新</span></button>
             <a href="https://github.com/HerbertHe/houzzkit-f1-firmware/releases">查看正式发布</a>
             <a href="/storage">备份数据</a>
           </footer>
@@ -176,10 +190,13 @@ devices:
           <h2>在线更新</h2>
           <p id="ota-status" class="note" role="status">正在检查本机 OTA 能力…</p>
           <pre id="ota-detail" hidden></pre>
+          <p id="ota-panel-status" class="note" role="status" hidden></p>
+          <button type="button" id="ota-retry-panel" hidden class="action-button"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#refresh-cw"></use></svg><span class="button-label">重试恢复 1Panel</span></button>
           <footer>
-            <button type="button" id="ota-preflight" disabled>检查升级空间</button>
-            <button type="button" id="ota-stage" class="primary" disabled>下载或续传</button>
-            <button type="button" id="ota-discard" disabled>清理暂存</button>
+            <button type="button" id="ota-preflight" disabled class="action-button"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#search"></use></svg><span class="button-label">检查升级空间</span></button>
+            <button type="button" id="ota-stage" class="action-button primary" disabled><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#download"></use></svg><span class="button-label">下载或续传</span></button>
+            <button type="button" id="ota-install" class="action-button primary" disabled><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#rotate-cw"></use></svg><span class="button-label">安装并重启</span></button>
+            <button type="button" id="ota-discard" disabled class="action-button"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#x"></use></svg><span class="button-label">清理暂存</span></button>
           </footer>
         </article>
         <article id="firmware-candidate" class="account" hidden>

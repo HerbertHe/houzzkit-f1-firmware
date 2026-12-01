@@ -1,0 +1,9 @@
+[Unit]
+Description=Reboot a trial firmware that did not become healthy
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/htool-ota trial-deadline
+TimeoutStartSec=25s
+Restart=on-failure
+RestartSec=15s

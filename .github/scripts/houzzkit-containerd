@@ -115,6 +115,25 @@ read_arguments() {
     done
 }
 
+if [ "${1:-}" = --prepare-userdata ] || [ "${1:-}" = --check-userdata ]; then
+    case "${2:-}" in
+        docker|containerd) directory=/userdata/$2 ;;
+        *) fail "unknown userdata runtime component" ;;
+    esac
+    check_directory /
+    check_directory /userdata
+    check_declared_mount /userdata
+    check_writable_mount /userdata
+    if [ "$1" = --prepare-userdata ] && [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
+        mkdir -m 0711 -- "$directory" || storage_error "$directory" "cannot create runtime directory"
+    fi
+    check_directory "$directory"
+    check_declared_mount "$directory"
+    [ "$(findmnt -rn -o TARGET --target "$directory")" = /userdata ] ||
+        storage_error "$directory" "expected storage on /userdata"
+    exit 0
+fi
+
 default_root=/var/lib/containerd
 cli_root=
 config_file=

@@ -45,6 +45,9 @@ build_uboot()
 	fi
 
 	run_command cd u-boot
+	if [ -n "$HOUZZKIT_BOOT_CONTROL_IMAGE" ]; then
+		RK_UBOOT_CFG_FRAGMENTS="$RK_UBOOT_CFG_FRAGMENTS houzzkit-ota"
+	fi
 	run_command $UMAKE $RK_UBOOT_CFG $RK_UBOOT_CFG_FRAGMENTS $UARGS
 
 	if [ "$RK_UBOOT_SPL" ]; then

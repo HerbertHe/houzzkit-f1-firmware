@@ -33,7 +33,7 @@ func TestDownloadPublishesOnlyVerifiedParts(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body))}, nil
 	})}
 	body = strings.Repeat("x", len(content))
-	err := fetchAsset(context.Background(), client, "https://github.com/test/", dir, asset, nil)
+	err := fetchAsset(context.Background(), client, "https://github.com/test/", dir, asset, nil, nil)
 	if err == nil {
 		t.Fatal("accepted corrupted asset")
 	}
@@ -44,14 +44,20 @@ func TestDownloadPublishesOnlyVerifiedParts(t *testing.T) {
 	blocked := errors.New("test system reserve used by another process")
 	if err := fetchAsset(context.Background(), client, "https://github.com/test/", dir, asset, func(uint64) error {
 		return blocked
-	}); !errors.Is(err, blocked) {
+	}, nil); !errors.Is(err, blocked) {
 		t.Fatalf("reserve failure was suppressed: %v", err)
 	}
 	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
 		t.Fatalf("reserve failure left a staged file: %v, %v", files, err)
 	}
-	if err := fetchAsset(context.Background(), client, "https://github.com/test/", dir, asset, nil); err != nil {
+	var downloaded uint64
+	if err := fetchAsset(context.Background(), client, "https://github.com/test/", dir, asset, nil, func(bytes uint64) {
+		downloaded = bytes
+	}); err != nil {
 		t.Fatal(err)
+	}
+	if downloaded != asset.Bytes {
+		t.Fatalf("download progress = %d, want %d", downloaded, asset.Bytes)
 	}
 	if err := verifySavedAsset(filepath.Join(dir, name), asset); err != nil {
 		t.Fatal(err)

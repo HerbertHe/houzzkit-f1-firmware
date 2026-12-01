@@ -60,6 +60,10 @@ pre { background: var(--stage); border: 1px solid var(--line); border-radius: 8p
 .topbar { align-items: center; padding: 16px clamp(16px, 4vw, 40px); }
 .topbar .device { display: block; margin-top: 4px; overflow-wrap: anywhere; }
 .topbar button { flex-shrink: 0; }
+.ota-progress { margin-bottom: 16px; }
+.ota-progress p { margin: 0 0 8px; }
+.ota-progress progress { width: min(100%, 280px); vertical-align: middle; }
+.ota-progress span, .ota-progress a { margin-left: 8px; }
 .workbench main { max-width: 1060px; margin-inline: 0; padding: 32px clamp(16px, 4vw, 40px); }
 .workbench h1 { margin-bottom: 18px; }
 .workbench .account { padding: 22px; box-shadow: 0 8px 20px rgb(0 0 0 / .035); }
@@ -84,3 +88,19 @@ pre { background: var(--stage); border: 1px solid var(--line); border-radius: 8p
 #maintenance-auth { width: min(92vw, 480px); padding: 0; border: 0; border-radius: 12px; background: var(--panel); color: var(--ink); }
 #maintenance-auth::backdrop { background: rgb(0 0 0 / .35); }
 #log-records { max-height: 60vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.workbench .action-icon {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.sidebar nav a, .workbench .action-button { display: inline-flex; align-items: center; gap: 8px; }
+.workbench .icon-button { width: 44px; padding-inline: 0; border-radius: 10px; }
+.workbench .action-button:hover:not(:disabled) { border-color: var(--accent); }
+.workbench footer { flex-wrap: wrap; }
+.sidebar nav .external-icon { margin-inline-start: auto; width: 14px; height: 14px; flex-basis: 14px; }

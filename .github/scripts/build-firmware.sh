@@ -4,6 +4,12 @@ set -euo pipefail
 : "${RUNNER_TEMP:?Run this script with RUNNER_TEMP set to the output directory}"
 flavor=${1:-ubuntu}
 export HOUZZKIT_FIXED_GPT=${HOUZZKIT_FIXED_GPT:-0}
+unset HOUZZKIT_BOOT_CONTROL_IMAGE HOUZZKIT_OTA_RECOVERY_RAMDISK
+ota_baseline=${HOUZZKIT_OTA_BASELINE:-1}
+[[ "$ota_baseline" == 0 || "$ota_baseline" == 1 ]] || exit 1
+if [[ "$ota_baseline" == 1 ]]; then
+  export HOUZZKIT_FIXED_GPT=1
+fi
 sdk="$PWD/houzzkit-f1-bsp-k6199"
 armbian_profile="$PWD/houzzkit-f1-rootfs-armbian"
 rootfs="$PWD/houzzkit-f1-rootfs-ubuntu"
@@ -15,6 +21,11 @@ rootfs_image="$sdk/rootfs/ubuntu-rootfs.img"
 
 chip="$sdk/device/rockchip/.chips/rk3566_rk3568"
 partition_template="$chip/parameter-ubuntu-fit.txt"
+firmware_layout=rockchip-gpt-single-rootfs-v1
+if [[ "$ota_baseline" == 1 ]]; then
+  partition_template="$chip/parameter-recovery-ota.txt"
+  firmware_layout=rockchip-gpt-recovery-ota-v1
+fi
 userdata_uuid=9f1d6f04-1742-4c3f-aa9c-426bc7408fb7
 images="$sdk/device/rockchip/common/images"
 toolchain="$sdk/prebuilts/gcc/linux-x86/aarch64/gcc-arm-10.3-2021.07-x86_64-aarch64-none-linux-gnu/bin/aarch64-none-linux-gnu-gcc"
@@ -193,10 +204,10 @@ if [[ -n ${FIRMWARE_VERSION:-} ]]; then
   jq -n --arg version "$FIRMWARE_VERSION" --arg flavor "$flavor" \
     --arg distribution_version "$distro_version" --arg source_commit "$(git rev-parse HEAD)" \
     --arg build_run_id "$build_run_id" --arg kernel_release "$kernel_release" \
-    --arg partition_template_sha256 "$partition_template_sha256" \
+    --arg partition_template_sha256 "$partition_template_sha256" --arg layout "$firmware_layout" \
     '{version: $version, flavor: $flavor, distribution_version: $distribution_version,
       source_commit: $source_commit, board: "houzzkit-force1", build_run_id: $build_run_id,
-      kernel_release: $kernel_release, partition_layout_id: "rockchip-gpt-single-rootfs-v1",
+      kernel_release: $kernel_release, partition_layout_id: $layout,
       partition_template_sha256: $partition_template_sha256}' > "$RUNNER_TEMP/houzzkit-firmware.json"
   sudo install -m 0644 "$RUNNER_TEMP/houzzkit-firmware.json" "$rootfs_tree/etc/houzzkit-firmware.json"
 fi
@@ -209,7 +220,7 @@ sudo bash "$PWD/htool/install-rootfs.sh" "$rootfs_tree" \
   "$RUNNER_TEMP/htoold-arm64" "$RUNNER_TEMP/htoold-pam-arm64" fresh "$RUNNER_TEMP/htool-ota-arm64" "$storage_profile"
 
 # Verify runtime dependencies before sealing either rootfs.
-for executable in docker containerd findmnt lsblk getfacl python3 zstd; do
+for executable in docker dockerd containerd findmnt lsblk getfacl ip ss python3 resolvectl zstd; do
   [[ -x "$rootfs_tree/usr/bin/$executable" ]] ||
     fail "Missing executable in $flavor rootfs: /usr/bin/$executable"
 done
@@ -237,12 +248,23 @@ settings = json.loads(path.read_text())
 settings["data-root"] = "/userdata/docker"
 path.write_text(json.dumps(settings, indent=2) + "\n")
 PY_USERDATA
+  [[ -x "$rootfs_tree/usr/lib/systemd/systemd-growfs" && -f "$rootfs_tree/usr/lib/systemd/system/systemd-growfs-root.service" ]] ||
+    fail "Missing systemd root filesystem grow support in $flavor"
+  sudo install -d "$rootfs_tree/usr/lib/systemd/system/systemd-growfs-root.service.d"
+  printf '[Unit]\nBefore=local-fs.target\n' |
+    sudo tee "$rootfs_tree/usr/lib/systemd/system/systemd-growfs-root.service.d/10-houzzkit.conf" >/dev/null
+  sudo sed -i -E '/^[[:space:]]*[^#[:space:]]+[[:space:]]+\/[[:space:]]/d' "$rootfs_tree/etc/fstab"
+  printf 'PARTUUID=%s / ext4 defaults,x-systemd.growfs 0 1\n' "$root_partuuid" |
+    sudo tee -a "$rootfs_tree/etc/fstab" >/dev/null
   for service in docker containerd; do
     sudo install -d -m 0755 "$rootfs_tree/usr/lib/systemd/system/$service.service.d"
-    sudo tee "$rootfs_tree/usr/lib/systemd/system/$service.service.d/20-houzzkit-userdata.conf" >/dev/null <<'EOF'
+    sudo tee "$rootfs_tree/usr/lib/systemd/system/$service.service.d/20-houzzkit-userdata.conf" >/dev/null <<EOF
 [Unit]
 Requires=htool-userdata-identity.service
 After=htool-userdata-identity.service
+
+[Service]
+ExecStartPre=/usr/local/libexec/houzzkit-containerd --prepare-userdata $service
 EOF
   done
   sudo tee -a "$rootfs_tree/usr/lib/systemd/system/containerd.service.d/20-houzzkit-userdata.conf" >/dev/null <<'EOF'
@@ -255,9 +277,70 @@ EOF
     sudo tee -a "$rootfs_tree/etc/fstab" >/dev/null
 fi
 
+if [[ "$ota_baseline" == 1 ]]; then
+  for service in docker containerd; do
+    printf '[Service]\nExecCondition=/usr/local/bin/htool-ota runtime-allowed\n' |
+      sudo tee "$rootfs_tree/usr/lib/systemd/system/$service.service.d/30-houzzkit-ota.conf" >/dev/null
+  done
+  sudo install -m 0600 "$rootfs_tree/etc/docker/daemon.json" "$rootfs_tree/etc/htool/ota-docker-defaults.json"
+  sudo python3 - "$rootfs_tree" <<'PY_NETWORK_DEFAULTS'
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+etc = Path(sys.argv[1]).resolve() / "etc"
+patterns = (
+    "netplan/*.yaml", "systemd/network/*.network", "systemd/network/*.netdev",
+    "systemd/network/*.link", "systemd/network/*.network.d/*.conf",
+    "systemd/network/*.netdev.d/*.conf", "systemd/network/*.link.d/*.conf",
+    "systemd/resolved.conf", "systemd/resolved.conf.d/*.conf",
+    "default/ufw", "ufw/ufw.conf", "ufw/*.rules",
+    "firewalld/firewalld.conf", "firewalld/*.xml", "firewalld/*/*.xml",
+    "iptables/rules.v4", "iptables/rules.v6", "nftables.conf", "nftables.d/*.nft",
+)
+defaults = {}
+for pattern in patterns:
+    for path in etc.glob(pattern):
+        if not path.is_file() or path.resolve() != path or path.stat().st_size > 65536:
+            raise ValueError(f"Invalid stock network configuration: {path}")
+        defaults[path.relative_to(etc).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+manifest = etc / "htool/ota-network-defaults.json"
+manifest.write_text(json.dumps(defaults, sort_keys=True) + "\n")
+manifest.chmod(0o600)
+PY_NETWORK_DEFAULTS
+  [[ "$FIRMWARE_VERSION" =~ ^houzzkit-firmware-(ubuntu|armbian)-([0-9]{4})_([0-9]{2})_([0-9]{2})(_([1-9][0-9]{0,5}))?$ ]] ||
+    fail "Invalid OTA release sequence"
+  day="${BASH_REMATCH[2]}${BASH_REMATCH[3]}${BASH_REMATCH[4]}"
+  serial="${BASH_REMATCH[6]:-0}"
+  sequence=$((10#$day * 1000000 + 10#$serial + 1))
+  (
+    cd htool
+    CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/htool-ota-host" ./cmd/htool-ota
+  )
+  export HOUZZKIT_BOOT_CONTROL_IMAGE="$RUNNER_TEMP/ota-control.img"
+  export HOUZZKIT_OTA_RECOVERY_RAMDISK="$RUNNER_TEMP/houzzkit-recovery.cpio.gz"
+  "$RUNNER_TEMP/htool-ota-host" make-boot-control -output "$HOUZZKIT_BOOT_CONTROL_IMAGE" -sequence "$sequence"
+  recovery_tree=$(mktemp -d "$RUNNER_TEMP/houzzkit-recovery.XXXXXXXX")
+  sudo python3 .github/scripts/stage-ota-recovery.py "$rootfs_tree" "$recovery_tree" \
+    "$RUNNER_TEMP/htool-ota-arm64" "$RUNNER_TEMP/htoold-arm64"
+  sudo mknod -m 0600 "$recovery_tree/dev/console" c 5 1
+  (cd "$recovery_tree" && sudo find . -print0 | sudo cpio --null -o -H newc --owner 0:0 | gzip -n) > "$HOUZZKIT_OTA_RECOVERY_RAMDISK"
+  sudo install -d -m 0755 "$rootfs_tree/etc/houzzkit-ota" "$rootfs_tree/etc/systemd/system.conf.d"
+  printf '[Manager]\nRuntimeWatchdogSec=20s\n' |
+    sudo tee "$rootfs_tree/etc/systemd/system.conf.d/60-houzzkit-ota-watchdog.conf" >/dev/null
+  sudo systemctl --root="$rootfs_tree" disable ssh.socket
+  sudo systemctl --root="$rootfs_tree" enable ssh.service htool-ota-confirm.timer htool-ota-trial-deadline.timer
+fi
+
 # Size from allocated blocks, with space for the ext4 journal and inode tables.
 read -r used_mib _ < <(sudo du -sm "$rootfs_tree")
-rootfs_mib=$((used_mib + used_mib / 5 + 256))
+rootfs_headroom_mib=256
+if [[ "$ota_baseline" == 1 ]]; then
+  # The replacement filesystem needs space for the optional 1Panel runtime.
+  rootfs_headroom_mib=512
+fi
+rootfs_mib=$((used_mib + used_mib / 5 + rootfs_headroom_mib))
 read -r rootfs_sectors rootfs_start <<< "$(rootfs_partition "$partition_template")"
 [[ "$rootfs_sectors" =~ ^0x[0-9a-fA-F]+$ && "$rootfs_start" =~ ^0x[0-9a-fA-F]+$ ]] ||
   fail "Cannot determine rootfs partition size and start from $partition_template"
@@ -271,6 +354,12 @@ e2fsck -fn "$rootfs_image"
 sudo python3 "$rootfs_policy" "$rootfs_tree" "$flavor" --verify-image "$rootfs_image"
 LC_ALL=C dumpe2fs -h "$rootfs_image" |
   awk '/^(Block size|Block count|Free blocks|Inode count|Free inodes):/ {print}'
+if [[ "$ota_baseline" == 1 ]]; then
+  LC_ALL=C dumpe2fs -h "$rootfs_image" |
+    awk '/^Block size:/ {block = $NF} /^Free blocks:/ {free = $NF}
+         END { exit !(block * free >= 400 * 1024 * 1024) }' ||
+    fail "The OTA rootfs lacks space to restore the optional 1Panel runtime"
+fi
 
 (
   cd "$sdk"
@@ -314,6 +403,14 @@ LC_ALL=C dumpe2fs -h "$rootfs_image" |
 
   manifest="$pack_dir/package-file"
   require_file "$manifest"
+  if [[ -n ${HOUZZKIT_BOOT_CONTROL_IMAGE:-} ]]; then
+    [[ "$pack_dir/ota-control.img" -ef "$HOUZZKIT_BOOT_CONTROL_IMAGE" ]] ||
+      fail "Rockchip packaging selected different OTA control bytes"
+    awk '$1 == "ota-control" && $2 == "ota-control.img" { found = 1 } END { exit !found }' "$manifest" ||
+      fail "Fixed OTA USB package is missing the boot control seed"
+    grep -qx 'CONFIG_HOUZZKIT_F1_OTA_BOOT=y' u-boot/.config ||
+      fail "OTA USB package uses U-Boot without persistent boot control"
+  fi
   if [[ "$HOUZZKIT_FIXED_GPT" == 1 ]]; then
     [[ "$pack_dir/userdata.img" -ef "$HOUZZKIT_USERDATA_IMAGE" ]] ||
       fail "Rockchip packaging selected different userdata bytes"
@@ -349,26 +446,11 @@ LC_ALL=C dumpe2fs -h "$rootfs_image" |
   if [[ -f "$RUNNER_TEMP/houzzkit-firmware.json" &&
         "$(jq -r '.partition_layout_id' "$RUNNER_TEMP/houzzkit-firmware.json")" == rockchip-gpt-recovery-ota-v1 ]]; then
     [[ "$HOUZZKIT_FIXED_GPT" == 1 ]] || fail "OTA assets require fixed GPT"
-    descriptor="$rootfs_tree/etc/houzzkit-ota/device.json"
-    require_file "$descriptor"
-    IFS=$'\t' read -r recovery control data minimum < <(jq -er '
-      .device | [.recovery_protocol, .control_protocol, .data_schema, .recovery_version] |
-      select(all(.[]; type == "number" and . > 0 and . == floor)) | @tsv
-    ' "$descriptor")
-    [[ "$FIRMWARE_VERSION" =~ ^houzzkit-firmware-(ubuntu|armbian)-([0-9]{4})_([0-9]{2})_([0-9]{2})(_([1-9][0-9]{0,5}))?$ ]] ||
-      fail "Invalid OTA release sequence"
-    day="${BASH_REMATCH[2]}${BASH_REMATCH[3]}${BASH_REMATCH[4]}"
-    serial="${BASH_REMATCH[6]:-0}"
-    sequence=$((10#$day * 1000000 + 10#$serial + 1))
-    (
-      cd "$sdk/../htool"
-      CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/htool-ota-host" ./cmd/htool-ota
-    )
+    [[ -s "$HOUZZKIT_OTA_RECOVERY_RAMDISK" ]] || fail "OTA assets require the independent Recovery"
     "$RUNNER_TEMP/htool-ota-host" pack -dir "$RUNNER_TEMP/ota" \
       -metadata "$RUNNER_TEMP/houzzkit-firmware.json" \
       -boot "$pack_dir/boot.img" -rootfs "$pack_dir/rootfs.img" \
-      -sequence "$sequence" -minimum-recovery "$minimum" -recovery-protocol "$recovery" \
-      -control-protocol "$control" -data-schema "$data"
+      -sequence "$sequence" -minimum-recovery 1 -recovery-protocol 1 -control-protocol 1 -data-schema 1
   fi
 
   image=output/firmware/update.img

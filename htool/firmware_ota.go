@@ -2,22 +2,25 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/otarecovery"
 )
 
 const otaTool = "/usr/local/bin/htool-ota"
 
 func otaProvisioned() bool {
 	installed := readFirmwareMetadata()
-	if installed.Board != "houzzkit-force1" || installed.Layout == "" || installed.Layout == "rockchip-gpt-single-rootfs-v1" {
+	if installed.Board != "houzzkit-force1" || installed.Layout != "rockchip-gpt-recovery-ota-v1" {
 		return false
 	}
-	for _, path := range []string{otaTool, "/etc/houzzkit-ota/device.json", "/var/lib/houzzkit-ota-control/confirmed.json"} {
+	for _, path := range []string{otaTool, "/etc/houzzkit-ota/device.json", "/userdata/.houzzkit-ota-control/confirmed.json"} {
 		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
 			return false
 		}
@@ -25,9 +28,47 @@ func otaProvisioned() bool {
 	return true
 }
 
+func readOTAStatus(path string, dst any) {
+	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && info.Size() <= 4096 {
+		if data, err := os.ReadFile(path); err == nil {
+			_ = json.Unmarshal(data, dst)
+		}
+	}
+}
+
 func (m *maintenance) firmwareOTA(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/api/v1/firmware/ota" {
-		maintenanceJSON(w, map[string]bool{"provisioned": otaProvisioned()})
+		var staged struct{ Version string }
+		var last struct {
+			Version string `json:"version"`
+			Result  string `json:"result"`
+		}
+		provisioned := otaProvisioned()
+		pending := false
+		if provisioned {
+			readOTAStatus("/userdata/.houzzkit-ota-stage/stage-ready.json", &staged)
+			readOTAStatus("/userdata/.houzzkit-ota-control/last-result.json", &last)
+			_, err := os.Lstat("/userdata/.houzzkit-ota-control/task.json")
+			pending = !errors.Is(err, os.ErrNotExist)
+		}
+		panel := otaPanelStatus{}
+		var panelLast otaPanelStatus
+		retryPanel := false
+		if provisioned {
+			panel, _ = inspectOTAPanel("/")
+			if _, err := os.Lstat(panelRootMarker); err == nil {
+				retryPanel = !pending
+			}
+			if panel.State != "absent" {
+				readOTAStatus(panelStatusFile, &panelLast)
+				if retryPanel && panelLast.State == "starting" && panelLast.Updated != nil &&
+					time.Since(*panelLast.Updated) > time.Minute {
+					panelLast.State, panelLast.Detail = "failed", "1Panel 服务恢复超时，可重试。"
+				}
+			}
+		}
+		maintenanceJSON(w, map[string]any{"provisioned": provisioned, "stagedVersion": staged.Version, "pending": pending,
+			"last": last, "panel": panel, "panelLast": panelLast, "retryPanel": retryPanel})
 		return
 	}
 	if !otaProvisioned() {
@@ -35,18 +76,45 @@ func (m *maintenance) firmwareOTA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	operation := strings.TrimPrefix(r.URL.Path, "/api/v1/firmware/ota/")
+	if operation == "stage" {
+		m.startOTADownload(w, r.URL.Query().Get("version"))
+		return
+	}
+	if operation == "retry-panel" {
+		if _, err := os.Lstat("/userdata/.houzzkit-ota-control/task.json"); !errors.Is(err, os.ErrNotExist) {
+			maintenanceError(w, errors.New("请等待固件确认"))
+			return
+		}
+		if _, err := os.Lstat(panelRootMarker); err != nil {
+			maintenanceError(w, errors.New("没有待恢复的 1Panel 服务"))
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		if err := exec.CommandContext(ctx, "/usr/bin/systemctl", "--no-block", "start", "htool-ota-panel.service").Run(); err != nil {
+			maintenanceError(w, err)
+			return
+		}
+		maintenanceJSON(w, map[string]string{"detail": "已请求恢复 1Panel 服务。"})
+		return
+	}
 	args := []string{"discard-device"}
 	if operation != "discard" {
 		args = []string{"preflight-device", "-version", r.URL.Query().Get("version")}
-		if operation == "stage" {
-			args[0] = "download-device"
+		switch operation {
+		case "install":
+			args[0] = "request-install"
 		}
 	}
-	timeout := 35 * time.Second
-	if operation == "stage" {
-		timeout = 2 * time.Hour
+	m.mu.Lock()
+	if m.otaDownload != "" {
+		m.mu.Unlock()
+		maintenanceError(w, errors.New("固件正在下载，请等待校验完成"))
+		return
 	}
-	runCtx, stop := context.WithTimeout(r.Context(), timeout)
+	m.otaDownloadFailure = otarecovery.Progress{}
+	m.mu.Unlock()
+	runCtx, stop := context.WithTimeout(r.Context(), 35*time.Second)
 	defer stop()
 	output, err := exec.CommandContext(runCtx, otaTool, args...).CombinedOutput()
 	detail := strings.TrimSpace(string(output))

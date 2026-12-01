@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -115,5 +116,36 @@ func TestManagedUserdataAppPaths(t *testing.T) {
 		if managedUserdataApp(path) {
 			t.Errorf("unknown or private path accepted: %s", path)
 		}
+	}
+}
+
+func TestFactoryResetPanelCleanupIsLimitedToManagedInstallation(t *testing.T) {
+	regular := managedFactoryPaths(false)
+	managed := managedFactoryPaths(true)
+	for _, path := range []string{
+		userdataPanel, "/etc/1panel", "/usr/bin/1panel", "/usr/local/bin/1pctl",
+		"/etc/systemd/system/1panel-core.service",
+	} {
+		if slices.Contains(regular, path) || !slices.Contains(managed, path) {
+			t.Fatalf("unexpected managed 1Panel scope for %s", path)
+		}
+	}
+	for _, path := range []string{"/opt/1panel", "/usr/local/bin/lang", "/usr/bin/docker", "/etc/systemd/system/1panel-core.service.d/50-userdata-identity.conf"} {
+		if slices.Contains(managed, path) {
+			t.Fatalf("reset would delete a shared or firmware-managed path: %s", path)
+		}
+	}
+	link := filepath.Join(t.TempDir(), "1panel")
+	if err := os.Symlink("/other/application", link); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateFactoryPanelLink(link, "/usr/local/bin/1panel-core"); err == nil {
+		t.Fatal("accepted a custom program alias")
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateFactoryPanelLink(link, "/usr/local/bin/1panel-core"); err != nil {
+		t.Fatalf("partial reset could not resume after unlinking the alias: %v", err)
 	}
 }

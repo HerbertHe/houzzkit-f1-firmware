@@ -12,6 +12,10 @@
 
 DECLARE_GLOBAL_DATA_PTR;
 
+#ifdef CONFIG_HOUZZKIT_F1_OTA_BOOT
+int houzzkit_ota_boot_mode(void);
+#endif
+
 enum {
 	PH = 0,	/* P: Priority, H: high, M: middle, L: low*/
 	PM,
@@ -113,11 +117,27 @@ int rockchip_get_boot_mode(void)
 		} else if (!strcmp(env_reboot_mode, "fastboot")) {
 			printf("boot mode: fastboot\n");
 			return BOOT_MODE_BOOTLOADER;
-		} else if (!strcmp(env_reboot_mode, "normal")) {
-			printf("boot mode: normal(env)\n");
-			return BOOT_MODE_NORMAL;
 		}
 	}
+
+#ifdef CONFIG_HOUZZKIT_F1_OTA_BOOT
+	{
+		int ota_mode;
+
+		reg_boot_mode = readl((void *)CONFIG_ROCKCHIP_BOOT_MODE_REG);
+		if (reg_boot_mode != BOOT_LOADER && reg_boot_mode != BOOT_DFU &&
+		    reg_boot_mode != BOOT_FASTBOOT && reg_boot_mode != BOOT_RECOVERY) {
+			ota_mode = houzzkit_ota_boot_mode();
+			if (ota_mode >= 0)
+				return ota_mode;
+		}
+	}
+#else
+	if (env_reboot_mode && !strcmp(env_reboot_mode, "normal")) {
+		printf("boot mode: normal(env)\n");
+		return BOOT_MODE_NORMAL;
+	}
+#endif
 
 	/*
 	 * Android BCB special handle:

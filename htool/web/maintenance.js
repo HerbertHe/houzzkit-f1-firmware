@@ -71,6 +71,131 @@
     status.textContent = "下载已发起。请在浏览器确认下载结果。";
   }
 
+  const otaProgressURL = "/api/v1/firmware/ota/progress";
+  const otaProgressBanner = byId("ota-progress-banner");
+  const otaProgressStatus = byId("ota-progress-status");
+  const otaProgressMeter = byId("ota-progress-meter");
+  const otaProgressCount = byId("ota-progress-count");
+  const otaProgressLogin = byId("ota-progress-login");
+  const otaProgressDiscovery = byId("ota-progress-discovery");
+  const otaWatchKey = "htool-ota-watch";
+  const otaActive = new Set([
+    "checking", "downloading", "verifying", "install-check", "shutting-down", "pending",
+    "recovery-check", "backing-up", "writing", "rebooting", "validating",
+    "rolling-back", "rebooting-rollback", "cleaning",
+  ]);
+  const otaMessages = {
+    checking: "正在检查固件、设备和可用空间。",
+    downloading: "设备正在下载固件，可以离开此页。",
+    verifying: "下载已完成，正在校验固件。",
+    checked: "升级预检已通过。",
+    staged: "固件已下载并校验，可以安装。",
+    "check-failed": "升级预检未通过。",
+    "download-failed": "下载或校验中断，可以重新下载并复用已验证的分卷。",
+    "install-check": "正在检查安装条件。",
+    "install-failed": "未能提交安装，请查看固件更新页。",
+    "shutting-down": "设备正在关闭服务并将自动重启，请保持设备通电。",
+    pending: "正在准备安装，设备将自动重启。",
+    "recovery-check": "Recovery 正在检查更新包，请保持设备通电。",
+    "backing-up": "正在保存旧系统，请保持设备通电。",
+    writing: "正在写入固件，请保持设备通电。",
+    rebooting: "固件已写入，设备正在自动重启。",
+    validating: "设备已启动，正在验证网络和服务。",
+    "rolling-back": "正在恢复上一版本，请保持设备通电。",
+    "rebooting-rollback": "正在重启旧系统，请等待设备上线。",
+    cleaning: "正在清理升级临时文件。",
+    installed: "固件更新成功，设备已上线。",
+    "trial-failed": "试启动未通过，已恢复上一版本。",
+    "write-interrupted": "写盘中断，已恢复上一版本。",
+    "control-interrupted": "启动记录写入中断，已恢复上一版本。",
+    "pre-write-check": "写盘前检查未通过，原系统已启动。",
+    "handoff-interrupted": "安装交接中断，可以重新发起安装。",
+  };
+  let watchedVersion = "";
+  try { watchedVersion = sessionStorage.getItem(otaWatchKey) || ""; } catch {}
+  let otaStream;
+  let reconnectTimer;
+  let lastOTA = {phase: "idle"};
+  let otaListener = () => {};
+
+  function renderOTA(progress) {
+    const active = otaActive.has(progress.phase);
+    const watching = watchedVersion && watchedVersion === progress.version;
+    if (active && progress.version) {
+      watchedVersion = progress.version;
+      try { sessionStorage.setItem(otaWatchKey, watchedVersion); } catch {}
+    } else if (watching) {
+      watchedVersion = "";
+      try { sessionStorage.removeItem(otaWatchKey); } catch {}
+    }
+    const same = lastOTA.phase === progress.phase && lastOTA.version === progress.version;
+    const show = Boolean(otaMessages[progress.phase] && (active || watching ||
+      (same && !otaProgressBanner.hidden)));
+    lastOTA = progress;
+    otaProgressLogin.hidden = otaProgressDiscovery.hidden = true;
+    otaProgressBanner.hidden = !show;
+    if (show) {
+      const message = [progress.version, otaMessages[progress.phase], progress.detail].filter(Boolean).join(" · ");
+      if (otaProgressStatus.textContent !== message) otaProgressStatus.textContent = message;
+    }
+    const showBytes = show && progress.phase === "downloading" && progress.total > 0;
+    otaProgressMeter.hidden = otaProgressCount.hidden = !showBytes;
+    if (showBytes) {
+      const done = Math.min(progress.bytes || 0, progress.total);
+      otaProgressMeter.max = progress.total;
+      otaProgressMeter.value = done;
+      otaProgressCount.textContent = (done / 1048576).toFixed(1) + " / " +
+        (progress.total / 1048576).toFixed(1) + " MiB";
+    }
+    if (!same) otaListener(progress, active);
+  }
+
+  function connectOTA() {
+    if (otaStream) otaStream.close();
+    const stream = new EventSource(otaProgressURL);
+    otaStream = stream;
+    stream.onmessage = (event) => renderOTA(JSON.parse(event.data));
+    stream.onerror = () => {
+      if (otaStream !== stream) return;
+      stream.close();
+      scheduleOTAReconnect(1000);
+    };
+  }
+
+  function scheduleOTAReconnect(delay) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(reconnectOTA, delay);
+  }
+
+  async function reconnectOTA() {
+    try {
+      const response = await fetch(otaProgressURL, {cache: "no-store", signal: AbortSignal.timeout(4000)});
+      if (response.status === 401) {
+        if (watchedVersion) {
+          otaProgressBanner.hidden = false;
+          otaProgressStatus.textContent = "设备已上线。请重新登录，查看更新或回滚结果。";
+          otaProgressMeter.hidden = otaProgressCount.hidden = true;
+          otaProgressLogin.hidden = false;
+          otaProgressDiscovery.hidden = true;
+        }
+        return;
+      }
+      if (!response.ok) throw new Error();
+      renderOTA(await response.json());
+      connectOTA();
+    } catch {
+      if (watchedVersion) {
+        otaProgressBanner.hidden = false;
+        const stage = otaMessages[lastOTA.phase] || "固件更新正在进行。";
+        otaProgressStatus.textContent = stage + " 当前连接已断开。设备可能正在离线安装或重启，页面会自动重连。";
+        otaProgressMeter.hidden = otaProgressCount.hidden = true;
+        otaProgressLogin.hidden = true;
+        otaProgressDiscovery.hidden = window.location.hostname === "houzzkit.local";
+      }
+      scheduleOTAReconnect(2500);
+    }
+  }
+
   const here = window.location.pathname;
   if (here === "/firmware") {
     const candidate = byId("firmware-candidate");
@@ -78,35 +203,61 @@
     const detail = byId("ota-detail");
     const root = "/api/v1/firmware/ota";
     let provisioned = false;
+    let stagedVersion = "";
+    let pending = false;
     let busy = false;
+    let progressActive = false;
+    let panelNotice = "";
+    const panelStatus = byId("ota-panel-status");
+    const retryPanel = byId("ota-retry-panel");
 
     function updateButtons() {
       const hasVersion = Boolean(candidate.dataset.otaVersion);
-      for (const action of ["preflight", "stage", "discard"]) {
-        byId("ota-" + action).disabled = busy || !provisioned || (action !== "discard" && !hasVersion);
+      for (const action of ["preflight", "stage", "install", "discard"]) {
+        byId("ota-" + action).disabled = busy || pending || progressActive || !provisioned ||
+          (action !== "discard" && !hasVersion) ||
+          (action === "install" && stagedVersion !== candidate.dataset.otaVersion);
       }
     }
 
     async function operate(action, passwordPrompt, done) {
       const version = candidate.dataset.otaVersion;
-      if (busy || !provisioned || (action !== "discard" && !version)) return;
+      if (busy || pending || progressActive || !provisioned || (action !== "discard" && !version)) return;
       busy = true;
       updateButtons();
       try {
         const password = passwordPrompt ? await authorize(passwordPrompt) : "";
         if (passwordPrompt && !password) return;
         detail.hidden = true;
-        feedback.textContent = action === "stage" ? "正在下载和校验固件，请保持页面打开。中断后可以续传。" : "正在处理…";
+        if (action === "preflight" || action === "stage") renderOTA({version, phase: "checking"});
+        if (action === "install") renderOTA({version, phase: "install-check"});
+        feedback.textContent = action === "stage" ? "正在向设备提交下载请求。" : "正在处理…";
         const endpoint = root + "/" + action + (action === "discard" ? "" : "?version=" + encodeURIComponent(version));
         const result = await request(endpoint, {
           method: "POST",
           headers: password ? {"X-Htool-Password": encodeURIComponent(password)} : {},
         });
+        if (action === "preflight" && lastOTA.phase === "checking") renderOTA({version, phase: "checked"});
+        if (action === "install" && (lastOTA.version !== version ||
+            ["idle", "staged", "checked", "install-check", "install-failed"].includes(lastOTA.phase))) {
+          pending = true;
+          renderOTA({version, phase: "shutting-down"});
+        }
+        if (action === "discard") stagedVersion = "";
         feedback.textContent = done;
         detail.textContent = result.detail || "";
         detail.hidden = !detail.textContent;
       } catch (error) {
-        feedback.textContent = error.message;
+        if (action === "install" && error instanceof TypeError) {
+          renderOTA({version, phase: "pending"});
+          scheduleOTAReconnect(1000);
+        } else {
+          if (lastOTA.version === version && (lastOTA.phase === "checking" || lastOTA.phase === "install-check")) {
+            const phase = {"stage": "download-failed", "preflight": "check-failed", "install": "install-failed"}[action];
+            if (phase) renderOTA({version, phase, detail: error.message});
+          }
+          feedback.textContent = error.message;
+        }
       } finally {
         busy = false;
         updateButtons();
@@ -116,17 +267,78 @@
     byId("ota-preflight").addEventListener("click", () =>
       operate("preflight", "", "OTA 空间预检通过。"));
     byId("ota-stage").addEventListener("click", () =>
-      operate("stage", "授权下载和暂存所选固件。", "固件已下载并通过校验。在线安装尚未开放。"));
+      operate("stage", "授权设备在后台下载和暂存所选固件。", "设备已开始处理下载请求。"));
+    byId("ota-install").addEventListener("click", () =>
+      operate("install", ["确认安装。设备将重启并暂时中断服务。", panelNotice].filter(Boolean).join(" "), "已申请安装，设备正在重启。"));
     byId("ota-discard").addEventListener("click", () =>
       operate("discard", "确认清理已经下载的 OTA 固件分卷。", "OTA 暂存已清理。"));
     candidate.addEventListener("firmware-candidate-changed", updateButtons);
-    request(root).then((result) => {
-      provisioned = result.provisioned;
-      feedback.textContent = provisioned ? "发布包含 OTA 包时，可检查空间并下载。" :
-        "当前固件尚未配置独立 Recovery OTA，可继续使用 USB 刷机。";
+    retryPanel.addEventListener("click", async () => {
+      try {
+        const password = await authorize("授权重试恢复 1Panel 服务。");
+        if (!password) return;
+        retryPanel.disabled = true;
+        const result = await request(root + "/retry-panel", {method: "POST",
+          headers: {"X-Htool-Password": encodeURIComponent(password)}});
+        panelStatus.textContent = result.detail;
+        setTimeout(loadOTAStatus, 3000);
+      } catch (error) {
+        panelStatus.textContent = error.message;
+        retryPanel.disabled = false;
+      }
+    });
+    function loadOTAStatus() {
+      return request(root).then((result) => {
+        provisioned = result.provisioned;
+        stagedVersion = result.stagedVersion || "";
+        pending = Boolean(result.pending);
+        feedback.textContent = provisioned ? "发布包含 OTA 包时，可检查空间并下载。" :
+          "当前固件尚未配置独立 Recovery OTA，可继续使用 USB 刷机。";
+        if (pending) {
+          feedback.textContent = "固件更新正在处理，请等待设备重启和确认。";
+        } else if (result.last?.version) {
+          const messages = {
+            "installed": "更新成功",
+            "trial-failed": "试启动未通过，已恢复上一版本",
+            "write-interrupted": "写盘中断，已恢复上一版本",
+            "control-interrupted": "启动控制记录写入中断，已恢复上一版本",
+            "pre-write-check": "Recovery 写盘前检查未通过，原系统已启动",
+            "handoff-interrupted": "安装交接中断，可以重新发起安装",
+          };
+          const message = messages[result.last.result];
+          if (message) feedback.textContent = result.last.version + " · " + message;
+        }
+        const panel = result.panel || {};
+        const last = result.panelLast || {};
+        const version = panel.version ? " " + panel.version : "";
+        panelNotice = panel.state === "manual" ? "1Panel 需要手动恢复。 " + (panel.detail || "") : "";
+        const resultText = {
+          starting: "正在恢复 1Panel 服务。",
+          restored: "1Panel 服务已恢复。",
+          disabled: "1Panel 已恢复，原服务保持禁用。",
+          failed: "1Panel 恢复失败。 " + (last.detail || ""),
+        };
+        panelStatus.textContent = panelNotice || (last.version === panel.version && resultText[last.state]) ||
+          (panel.state === "supported" ? "1Panel" + version + " 可在升级后恢复。" : "");
+        panelStatus.hidden = !panelStatus.textContent;
+        retryPanel.hidden = !result.retryPanel;
+        retryPanel.disabled = last.state === "starting";
+        if (result.retryPanel && last.state === "starting") setTimeout(loadOTAStatus, 3000);
+        updateButtons();
+      }).catch((error) => { feedback.textContent = error.message; });
+    }
+    otaListener = (progress, active) => {
+      progressActive = active;
+      if (progress.phase === "staged") stagedVersion = progress.version;
+      if (!active) {
+        pending = false;
+        if (progress.phase !== "idle") loadOTAStatus();
+      }
       updateButtons();
-    }).catch((error) => { feedback.textContent = error.message; });
+    };
+    loadOTAStatus();
   }
+  connectOTA();
   if (here === "/storage") {
     let uploaded = "";
     let restoreConfirmation = "";

@@ -72,12 +72,18 @@ if [[ "$storage_profile" == userdata ]]; then
       ln -s -- "$destination" "$rootfs$path"
     fi
   done
-  for service in htool-account htoold htool-hardware ssh 1panel 1panel-core 1panel-agent; do
+  for service in htool-account htoold htool-hardware htool-maintenance ssh 1panel 1panel-core 1panel-agent; do
     install -d -m 0755 "$rootfs/etc/systemd/system/$service.service.d"
     cat > "$rootfs/etc/systemd/system/$service.service.d/50-userdata-identity.conf" <<'EOF'
 [Unit]
 Requires=htool-userdata-identity.service
 After=htool-userdata-identity.service
+EOF
+  done
+  for service in 1panel 1panel-core 1panel-agent; do
+    cat >> "$rootfs/etc/systemd/system/$service.service.d/50-userdata-identity.conf" <<'EOF'
+[Service]
+ExecStartPre=/usr/local/bin/htoold check-panel-userdata
 EOF
   done
   cat >> "$rootfs/etc/systemd/system/htool-account.service.d/50-userdata-identity.conf" <<EOF
@@ -92,7 +98,7 @@ ReadWritePaths=$identity/web
 EOF
   cat >> "$rootfs/etc/systemd/system/htool-hardware.service.d/50-userdata-identity.conf" <<'EOF'
 [Service]
-ReadWritePaths=/userdata/houzzkit/zigbee
+ReadWritePaths=/userdata/houzzkit/zigbee /userdata/.houzzkit-logs/hardware
 EOF
   cat >> "$rootfs/etc/systemd/system/ssh.service.d/50-userdata-identity.conf" <<EOF
 [Service]
@@ -110,6 +116,9 @@ systemctl --root="$rootfs" enable avahi-daemon.service htool-account.socket htoo
 
 if [[ -n "$ota_binary" ]]; then
   install -D -m 0755 "$ota_binary" "$rootfs/usr/local/bin/htool-ota"
+  for timer in htool-ota-confirm.timer htool-ota-trial-deadline.timer; do
+    install -D -m 0644 "$project/systemd/$timer" "$rootfs/usr/lib/systemd/system/$timer"
+  done
   install -D -m 0644 "$project/systemd/htool-ota-prune.timer" \
     "$rootfs/usr/lib/systemd/system/htool-ota-prune.timer"
   systemctl --root="$rootfs" enable htool-ota-prune.timer

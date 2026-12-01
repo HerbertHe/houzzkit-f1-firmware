@@ -82,7 +82,14 @@ build_firmware()
 	ln -rsf "$FIRMWARE_DIR" "$RK_ROCKDEV_DIR"
 
 	"$SCRIPTS_DIR/check-grow-align.sh"
-	link_image "$CHIP_DIR/$RK_PARAMETER" "$RK_FIRMWARE_DIR/parameter.txt"
+	if [ -n "$HOUZZKIT_BOOT_CONTROL_IMAGE" ]; then
+		[ "$HOUZZKIT_FIXED_GPT" = 1 ] && [ -s "$HOUZZKIT_BOOT_CONTROL_IMAGE" ] ||
+			fatal "OTA control requires a fixed layout and a seed image"
+		link_image "$CHIP_DIR/parameter-recovery-ota.txt" "$RK_FIRMWARE_DIR/parameter.txt"
+		link_image "$HOUZZKIT_BOOT_CONTROL_IMAGE" "$RK_FIRMWARE_DIR/ota-control.img"
+	else
+		link_image "$CHIP_DIR/$RK_PARAMETER" "$RK_FIRMWARE_DIR/parameter.txt"
+	fi
 
 	if [ "$RK_MISC_IMG" ]; then
 		link_image "$RK_IMAGE_DIR/$RK_MISC_IMG" \

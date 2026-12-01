@@ -28,6 +28,7 @@ type deviceLayout struct {
 	Boot         registeredPartition `json:"boot"`
 	Rootfs       registeredPartition `json:"rootfs"`
 	Userdata     registeredPartition `json:"userdata"`
+	BootControl  registeredPartition `json:"boot_control"`
 	ReserveBytes uint64              `json:"reserve_bytes"`
 }
 
@@ -53,6 +54,7 @@ type blockDevice struct {
 	Parent string `json:"pkname"`
 	Device string `json:"maj:min"`
 	UUID   string `json:"partuuid"`
+	Label  string `json:"partlabel"`
 	Table  string `json:"pttype"`
 	Type   string `json:"type"`
 }

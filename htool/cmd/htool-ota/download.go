@@ -84,10 +84,11 @@ func syncDir(path string) error {
 }
 
 type stagedWriter struct {
-	dst   io.Writer
-	check func(uint64) error
-	wrote uint64
-	next  uint64
+	dst    io.Writer
+	check  func(uint64) error
+	report func(uint64)
+	wrote  uint64
+	next   uint64
 }
 
 func (w *stagedWriter) Write(data []byte) (int, error) {
@@ -99,10 +100,13 @@ func (w *stagedWriter) Write(data []byte) (int, error) {
 	}
 	n, err := w.dst.Write(data)
 	w.wrote += uint64(n)
+	if w.report != nil {
+		w.report(w.wrote)
+	}
 	return n, err
 }
 
-func fetchAsset(ctx context.Context, client *http.Client, base, dir string, a otabundle.File, check func(uint64) error) error {
+func fetchAsset(ctx context.Context, client *http.Client, base, dir string, a otabundle.File, check func(uint64) error, report func(uint64)) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+a.Name, nil)
 	if err != nil {
 		return err
@@ -123,7 +127,7 @@ func fetchAsset(ctx context.Context, client *http.Client, base, dir string, a ot
 	defer os.Remove(f.Name())
 	defer f.Close()
 	h := sha256.New()
-	writer := &stagedWriter{dst: io.MultiWriter(f, h), check: check}
+	writer := &stagedWriter{dst: io.MultiWriter(f, h), check: check, report: report}
 	n, err := io.Copy(writer, io.LimitReader(resp.Body, int64(a.Bytes)+1))
 	if err != nil {
 		return fmt.Errorf("failed to stage %s: %w", a.Name, err)
@@ -140,7 +144,7 @@ func fetchAsset(ctx context.Context, client *http.Client, base, dir string, a ot
 	return syncDir(dir)
 }
 
-func downloadAssets(ctx context.Context, client *http.Client, dir string, m otabundle.Manifest, checkSpace func(uint64) error) error {
+func downloadAssets(ctx context.Context, client *http.Client, dir string, m otabundle.Manifest, checkSpace func(uint64) error, progress func(uint64), verifying func()) error {
 	var verified uint64
 	var remaining []otabundle.File
 	for _, a := range m.Assets {
@@ -163,6 +167,9 @@ func downloadAssets(ctx context.Context, client *http.Client, dir string, m otab
 			return err
 		}
 	}
+	if progress != nil {
+		progress(verified)
+	}
 	base := fwcheck.ReleasesURL + "/download/" + m.Version + "/"
 	for _, a := range remaining {
 		if err := checkSpace(verified); err != nil {
@@ -170,6 +177,10 @@ func downloadAssets(ctx context.Context, client *http.Client, dir string, m otab
 		}
 		if err := fetchAsset(ctx, client, base, dir, a, func(written uint64) error {
 			return checkSpace(verified + written)
+		}, func(written uint64) {
+			if progress != nil {
+				progress(min(verified+written, m.DownloadBytes))
+			}
 		}); err != nil {
 			return err
 		}
@@ -177,6 +188,9 @@ func downloadAssets(ctx context.Context, client *http.Client, dir string, m otab
 	}
 	if err := checkSpace(verified); err != nil {
 		return err
+	}
+	if verifying != nil {
+		verifying()
 	}
 	return verifyAssets(dir, m)
 }

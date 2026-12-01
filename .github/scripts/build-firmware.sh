@@ -382,8 +382,15 @@ label houzzkit
 EOF_BOOT
   sudo chown -R 0:0 "$boot_tree"
   export HOUZZKIT_DIRECTORY_BOOT_IMAGE="$output/boot.img"
+  # Size the boot filesystem from the same GPT template used for packaging.
+  directory_boot_sectors=$(sed -nE 's/.*[, ](0x[[:xdigit:]]+)@0x[[:xdigit:]]+\(boot(:bootable)?\).*/\1/p' "$partition_template")
+  [[ "$directory_boot_sectors" =~ ^0x[[:xdigit:]]+$ ]] ||
+    fail "Cannot parse directory OTA boot partition capacity"
+  directory_boot_bytes=$((directory_boot_sectors * 512))
+  (( directory_boot_bytes > 16 * 1024 * 1024 && directory_boot_bytes % 4096 == 0 )) ||
+    fail "Invalid directory OTA boot partition capacity"
   # Keep this filesystem compatible with the BSP's U-Boot ext4 reader.
-  mke2fs -q -t ext4 -F -m 0 -O ^64bit,^metadata_csum -L boot -d "$boot_tree" "$HOUZZKIT_DIRECTORY_BOOT_IMAGE" 128M
+  mke2fs -q -t ext4 -F -m 0 -O ^64bit,^metadata_csum -L boot -d "$boot_tree" "$HOUZZKIT_DIRECTORY_BOOT_IMAGE" "$((directory_boot_bytes / 1024))K"
   e2fsck -fn "$HOUZZKIT_DIRECTORY_BOOT_IMAGE"
   boot_tar="$output/boot.tar"
   root_tar="$output/rootfs.tar"
@@ -394,8 +401,8 @@ EOF_BOOT
   count=$(sudo find "$packed_tree$image_prefix" -xdev -printf '.' | wc -c)
   root_budget=$(( $(stat -c %s "$root_tar") + count * 4096 ))
   boot_size=$(stat -c %s "$boot_tar")
-  (( boot_size * 2 + 16 * 1024 * 1024 < 128 * 1024 * 1024 )) ||
-    fail "Boot filesystem cannot hold two generated deployment boot sets"
+  (( boot_size * 2 + 16 * 1024 * 1024 < directory_boot_bytes )) ||
+    fail "Boot filesystem cannot hold two generated deployment boot sets: set=$boot_size bytes, capacity=$directory_boot_bytes bytes, reserve=16777216 bytes"
   "$RUNNER_TEMP/htool-ota-host" pack -dir "$RUNNER_TEMP/ota" -metadata "$RUNNER_TEMP/houzzkit-firmware.json" \
     -boot "$boot_tar" -rootfs "$root_tar" -sequence "$sequence" -minimum-recovery 2 -recovery-protocol 2 \
     -control-protocol 2 -data-schema 2 -deployment-bytes "$root_budget" -deployment-inodes "$count"

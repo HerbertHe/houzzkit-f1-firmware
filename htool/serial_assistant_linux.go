@@ -221,7 +221,7 @@ func (m *hardwareManager) disconnectAssistantPort(s *assistantSession) string {
 	warning := ""
 	if drainErr != nil {
 		log.Printf("serial assistant drain %s: %v", s.port, drainErr)
-		_, _, flushErr := syscall.Syscall(syscall.SYS_IOCTL, uintptr(s.fd), syscall.TCFLSH, syscall.TCOFLUSH)
+		_, _, flushErr := syscall.Syscall(syscall.SYS_IOCTL, uintptr(s.fd), assistantTCFLSH, syscall.TCOFLUSH)
 		if flushErr != 0 {
 			log.Printf("serial assistant flush %s: %v", s.port, flushErr)
 		}
@@ -280,8 +280,10 @@ type assistantTermios struct {
 const (
 	assistantTCGETS2 = 0x802c542a
 	assistantTCSETS2 = 0x402c542b
-	assistantBOTHER  = 0x1000
-	assistantCMSPAR  = 0x40000000
+	// Linux uses the same TCFLSH ioctl on AMD64 and ARM64; syscall omits it on AMD64.
+	assistantTCFLSH = 0x540b
+	assistantBOTHER = 0x1000
+	assistantCMSPAR = 0x40000000
 )
 
 func serialTermios(settings serialSettings) assistantTermios {

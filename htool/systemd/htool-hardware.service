@@ -1,5 +1,5 @@
 [Unit]
-Description=Houzzkit device mappings and startup checks
+Description=Houzzkit serial devices and startup checks
 Requires=htool-hardware.socket
 After=htool-hardware.socket systemd-udevd.service
 
@@ -9,12 +9,8 @@ NotifyAccess=main
 TimeoutStartSec=15s
 Sockets=htool-hardware.socket
 ExecStart=/usr/local/bin/htoold hardware
-ConfigurationDirectory=htoold
-ConfigurationDirectoryMode=0700
 StateDirectory=htoold-hardware
 StateDirectoryMode=0700
-RuntimeDirectory=htoold-hardware
-RuntimeDirectoryMode=0755
 UMask=0077
 Restart=on-failure
 RestartSec=3s

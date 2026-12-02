@@ -300,26 +300,7 @@ func bluetoothCheck() bootCheck {
 func (m *hardwareManager) systemChecks() []bootCheck {
 	wired, wifi := interfaceChecks()
 	emmc, nvme, root := storageChecks()
-	zigbee := bootCheck{"Zigbee", "unknown", "无法确认协调器状态"}
-	mapping := m.mapping(hardwareRequest{Operation: "mapping"})
-	if mapping.Mapping != nil {
-		zigbee.State = mapping.Mapping.State
-		switch zigbee.State {
-		case "connected":
-			zigbee.Detail = mapping.Mapping.Device + " → " + coordinatorAlias
-		case "unbound":
-			zigbee.Detail = "尚未绑定协调器"
-		case "missing":
-			zigbee.Detail = "已绑定设备未连接"
-		case "conflict":
-			zigbee.Detail = "多个设备具有相同的绑定身份"
-		case "waiting":
-			zigbee.Detail = "已枚举，正在等待稳定的 USB 设备路径"
-		case "blocked":
-			zigbee.Detail = "已绑定接口当前不可用于协调器"
-		default:
-			zigbee.Detail = "固定设备名应用失败"
-		}
-	}
+	status := inspectCoordinator(coordinatorDevice, coordinatorAlias)
+	zigbee := bootCheck{"Zigbee", status.State, status.Device + " · " + status.Detail}
 	return []bootCheck{wired, emmc, nvme, root, wifi, bluetoothCheck(), zigbee}
 }

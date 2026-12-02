@@ -4,11 +4,8 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
-	"regexp"
 	"time"
 )
-
-var candidateID = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 func requestHardware(request hardwareRequest) hardwareReply {
 	raw, err := net.DialTimeout("unix", hardwareSocket, 2*time.Second)
@@ -17,7 +14,11 @@ func requestHardware(request hardwareRequest) hardwareReply {
 	}
 	conn := raw.(*net.UnixConn)
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(9 * time.Second))
+	timeout := 9 * time.Second
+	if request.Operation == "serial-close" {
+		timeout = serialCloseRPCTimeout + time.Second
+	}
+	_ = conn.SetDeadline(time.Now().Add(timeout))
 	if json.NewEncoder(conn).Encode(request) != nil || conn.CloseWrite() != nil {
 		return hardwareError(503, "无法连接硬件管理服务。")
 	}
@@ -39,19 +40,7 @@ func (h webHandler) hardware(w http.ResponseWriter, r *http.Request, operation s
 		writeResult(w, unavailable())
 		return
 	}
-	request := hardwareRequest{Operation: operation}
-	if operation == "" {
-		if !readJSON(w, r, &request) {
-			return
-		}
-		bind := request.Operation == "bind" && candidateID.MatchString(request.Candidate)
-		unbind := request.Operation == "unbind" && request.Candidate == ""
-		if (!bind && !unbind) || !bindingRevisionPattern.MatchString(request.Revision) {
-			writeResult(w, result{Code: 400, Error: "无效的设备绑定操作。"})
-			return
-		}
-	}
-	reply := requestHardware(request)
+	reply := requestHardware(hardwareRequest{Operation: operation})
 	w.Header().Set("Content-Type", "application/json")
 	if reply.Code != 0 {
 		w.WriteHeader(reply.Code)

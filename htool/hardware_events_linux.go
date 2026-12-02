@@ -11,10 +11,13 @@ func sameDeviceNumber(info os.FileInfo, expected string) bool {
 	if !ok {
 		return false
 	}
-	id := uint64(stat.Rdev)
+	return expected == linuxDeviceNumber(uint64(stat.Rdev))
+}
+
+func linuxDeviceNumber(id uint64) string {
 	major := (id&0x00000000000fff00)>>8 | (id&0xfffff00000000000)>>32
 	minor := (id & 0xff) | (id&0x00000ffffff00000)>>12
-	return expected == fmt.Sprintf("%d:%d", major, minor)
+	return fmt.Sprintf("%d:%d", major, minor)
 }
 
 func hardwareEvents() <-chan struct{} {

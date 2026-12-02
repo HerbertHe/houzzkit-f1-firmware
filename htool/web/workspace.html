@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/style.css">
   <script src="/workspace.js" defer></script>
   <script src="/hardware.js" defer></script>
+  <script src="/serial.js" defer></script>
   <script src="/maintenance.js" defer></script>
   <script src="/firmware.js" defer></script>
 </head>
@@ -15,7 +16,8 @@
     <a class="brand" href="/">htoold</a>
     <p class="device">HOUZZkit Force1</p>
     <nav aria-label="工作台">
-      <a href="/"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#usb"></use></svg>设备映射</a>
+      <a href="/"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#usb"></use></svg>硬件状态</a>
+      <a href="/hardware/serial"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#usb"></use></svg>串口助手</a>
       <a href="/hardware/boot-checks"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#list-checks"></use></svg>启动检查</a>
       <a href="/storage"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#database"></use></svg>数据与存储</a>
       <a href="/logs"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#scroll-text"></use></svg>日志</a>
@@ -44,31 +46,68 @@
         <a id="ota-progress-discovery" href="https://houzzkit.local/firmware" hidden>通过 houzzkit.local 打开</a>
       </aside>
       <section data-route="/">
-        <h1>设备映射</h1>
+        <h1>硬件状态</h1>
         <article class="account">
           <h2>Zigbee 协调器</h2>
-          <p class="note" id="mapping-status" role="status">正在读取设备映射…</p>
-          <div id="mapping-controls" hidden>
-            <label for="coordinator">候选串口</label>
-            <select id="coordinator"><option value="">请选择设备</option></select>
-            <p class="rule" id="candidate-details"></p>
-            <footer>
-              <button id="mapping-refresh" type="button" class="action-button icon-button" title="刷新列表" aria-label="刷新列表"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#refresh-cw"></use></svg></button>
-              <button id="mapping-unbind" type="button" disabled class="action-button"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#link"></use></svg><span class="button-label">解除绑定</span></button>
-              <button id="mapping-bind" class="action-button primary" type="button" disabled><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#link"></use></svg><span class="button-label">绑定设备</span></button>
-            </footer>
-          </div>
+          <p class="note" id="coordinator-status" role="status">正在读取 Zigbee 串口状态…</p>
+          <footer>
+            <button id="coordinator-refresh" type="button" class="action-button icon-button" title="刷新状态" aria-label="刷新状态"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#refresh-cw"></use></svg></button>
+          </footer>
         </article>
         <article class="account compose-card">
           <h2>Compose 硬件直通</h2>
           <p class="note">将这段合并到 Zigbee2MQTT 服务。已有重启策略时，请保留原有设置。</p>
           <pre id="compose-devices"><code>restart: unless-stopped
 devices:
-  - "/dev/zigbee_dongle:/dev/zigbee:rw"</code></pre>
+  - "/dev/ttyUSB0:/dev/zigbee:rw"</code></pre>
           <footer>
             <a class="button action-button" href="https://github.com/HerbertHe/houzzkit-f1-firmware/blob/main/docs/docker-hardware-passthrough.md"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#book-open"></use></svg>直通指南</a>
             <button id="copy-compose" type="button" class="action-button icon-button" title="复制" aria-label="复制"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#copy"></use></svg></button>
           </footer>
+        </article>
+      </section>
+      <section data-route="/hardware/serial" hidden>
+        <h1>串口助手</h1>
+        <article class="account">
+          <h2>连接设置</h2>
+          <div class="serial-grid">
+            <label>板载接口<select id="serial-port"></select></label>
+            <label>波特率<select id="serial-baud"></select></label>
+            <label>数据位<select id="serial-bits"></select></label>
+            <label>校验位<select id="serial-parity"></select></label>
+            <label>停止位<select id="serial-stop"></select></label>
+          </div>
+          <p class="note" id="serial-status" role="status"></p>
+          <footer>
+            <button type="button" id="serial-refresh" class="action-button icon-button" title="刷新端口" aria-label="刷新端口"><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#refresh-cw"></use></svg></button>
+            <button type="button" id="serial-close" class="action-button" disabled>断开</button>
+            <button type="button" id="serial-open" class="action-button primary" disabled>连接</button>
+          </footer>
+        </article>
+        <article class="account">
+          <h2>收发记录</h2>
+          <div class="serial-grid">
+            <label>显示格式<select id="serial-view"><option value="text">文本</option><option value="hex">HEX</option></select></label>
+            <label class="serial-toggle"><input type="checkbox" id="serial-time" checked>显示时间</label>
+            <label class="serial-toggle"><input type="checkbox" id="serial-pause">暂停自动滚动</label>
+          </div>
+          <p class="rule">本次连接 · TX <span id="serial-tx-count">0</span> 字节 · RX <span id="serial-rx-count">0</span> 字节</p>
+          <pre id="serial-log" aria-label="串口收发记录" tabindex="0"></pre>
+          <footer>
+            <button type="button" id="serial-clear" class="action-button">清屏</button>
+            <button type="button" id="serial-export" class="action-button"><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#download"></use></svg>导出</button>
+          </footer>
+        </article>
+        <article class="account">
+          <h2>发送</h2>
+          <div class="serial-grid">
+            <label>输入格式<select id="serial-format"><option value="text">文本</option><option value="hex">HEX</option></select></label>
+            <label>追加换行<select id="serial-ending"><option value="none">无</option><option value="cr">CR</option><option value="lf">LF</option><option value="crlf">CRLF</option><option value="lfcr">LFCR</option></select></label>
+          </div>
+          <label for="serial-input">发送内容</label>
+          <textarea id="serial-input" rows="4" maxlength="4096" spellcheck="false"></textarea>
+          <p class="note" id="serial-send-result" role="status"></p>
+          <footer><button type="button" id="serial-send" class="action-button primary" disabled>发送</button></footer>
         </article>
       </section>
       <section data-route="/hardware/boot-checks" hidden>

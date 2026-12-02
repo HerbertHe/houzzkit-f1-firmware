@@ -24,6 +24,7 @@ test -f "$rootfs/etc/avahi/avahi-daemon.conf"
 test -e "$rootfs/usr/lib/aarch64-linux-gnu/libpam.so.0"
 test -f "$rootfs/usr/lib/aarch64-linux-gnu/security/pam_unix.so"
 install -D -m 0755 "$binary" "$rootfs/usr/local/bin/htoold"
+install -D -m 0644 "$project/GORILLA-WEBSOCKET-LICENSE" "$rootfs/usr/share/doc/htoold/GORILLA-WEBSOCKET-LICENSE"
 install -D -m 0750 "$pam_helper" "$rootfs/usr/local/libexec/htoold-pam"
 install -D -m 0644 "$project/pam/htoold" "$rootfs/etc/pam.d/htoold"
 install -D -m 0644 "$project/systemd/htool.sysusers.conf" "$rootfs/usr/lib/sysusers.d/htool.conf"
@@ -98,7 +99,7 @@ ReadWritePaths=$identity/web
 EOF
   cat >> "$rootfs/etc/systemd/system/htool-hardware.service.d/50-userdata-identity.conf" <<'EOF'
 [Service]
-ReadWritePaths=/userdata/houzzkit/zigbee /userdata/.houzzkit-logs/hardware
+ReadWritePaths=/userdata/.houzzkit-logs/hardware
 EOF
   cat >> "$rootfs/etc/systemd/system/ssh.service.d/50-userdata-identity.conf" <<EOF
 [Service]

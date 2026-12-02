@@ -148,17 +148,21 @@ HTTP 80 会跳转到 HTTPS 443，密码仅通过 HTTPS 提交。网页服务监�
 
 ### htoold 工作台
 
-首页 `/` 根据设备状态进入 `/welcome` 或 `/login`。完成初始化后，用系统管理员 root 密码在网页登录。已登录时首页显示设备映射，侧栏提供启动检查和固件更新入口。设备映射页可在线绑定 Zigbee 协调器并复制 Compose 配置。启动检查页保留最近三次完整记录。固件更新页支持检查同发行版正式发布，显示当前固件、版本说明和 USB 刷机包下载入口。工作台包含「数据与存储」和「日志」页面。管理员可以下载和还原可移植备份、二次确认后清理还原旧副本或恢复出厂，以及查询、导出和清理受管日志。
+首页 `/` 根据设备状态进入 `/welcome` 或 `/login`。完成初始化后，用系统管理员 root 密码在网页登录。已登录时首页显示硬件状态，侧栏提供启动检查和固件更新入口。硬件状态页显示 Zigbee 固定串口 `/dev/ttyUSB0` 的就绪状态，并提供 Compose 配置。启动检查页保留最近三次完整记录。固件更新页支持检查同发行版正式发布，显示当前固件、版本说明和 USB 刷机包下载入口。工作台包含「数据与存储」和「日志」页面。管理员可以下载和还原可移植备份、二次确认后清理还原旧副本或恢复出厂，以及查询、导出和清理受管日志。
 
-Ubuntu 和 Armbian 均预装 Docker 和 Compose v2，1Panel 由用户自行安装。开机时先恢复 Zigbee 设备映射，再启动 Docker。协调器缺失时，等待结束后 Docker 仍可启动。绑定、自启和 1Panel 编排方法见 [Docker 硬件直通指南](docs/docker-hardware-passthrough.md)。
+Ubuntu 和 Armbian 均预装 Docker 和 Compose v2，1Panel 由用户自行安装。开机时先检查 Zigbee 固定串口，再启动 Docker。串口缺失时，等待结束后 Docker 仍可启动。设备直通、自启和 1Panel 编排方法见 [Docker 硬件直通指南](docs/docker-hardware-passthrough.md)。
 
 固件提供管理员诊断命令 `houzzkit-system-check`。可在 1Panel 安装前后记录实际挂载、剩余空间和 inode、Docker 数据路径、socket 权限及 daemon 配置摘要。软件安装、权限排查和双镜像实机验收见[固件权限专项验收](docs/firmware-permissions.md)。
 
 两套固件的 Docker 防火墙工具使用 `iptables-nft` 和 `ip6tables-nft`。containerd 优先使用管理员已配置的数据路径。默认数据路径位于 OverlayFS 时，启动脚本会使用独立挂载且可写的 ext4 `/userdata/containerd`。挂载不符合要求时，containerd 会报错并暂停启动。Docker 的 `data-root` 仍由 Docker 自身配置。 [1Panel 安装前的 Docker 验证](docs/docker-hardware-passthrough.md#安装-1panel-前验证-docker)
 
+工作台的「串口助手」支持 J22 上的两路 RS232 和一路 RS485，通过 WebSocket 实时收发文本与 HEX，显示毫秒时间戳及独立的 TX/RX 字节数。 [引脚、Zigbee 接口和使用方法](docs/serial-assistant.md)
+
 使用 1Panel v2 官方方式安装后，刷新 htool 工作台即可看到 **1Panel** 菜单。点击右侧外链图标，在新标签打开 1Panel 的安全登录页。链接沿用当前 htool 页面使用的协议和主机名或 IP，仅替换为 1Panel 配置的端口和安全入口路径。htool 默认使用 HTTPS，因此 1Panel 也需要在对应端口提供 HTTPS，并接受当前访问设备的主机名或 IP。未安装 1Panel 时，工作台隐藏菜单。
 
 工作台图标使用 Iconify 收录的 [Lucide](https://icon-sets.iconify.design/lucide/)，随固件离线提供。 [图标许可证](htool/LUCIDE-LICENSE)
+
+串口助手使用 Gorilla WebSocket。 [依赖许可证](htool/GORILLA-WEBSOCKET-LICENSE)
 
 工作台的陶土色配色、侧栏和卡片布局参考了 **7Dollar**。 [itsmaiGe/luci-theme-7dollar](https://github.com/itsmaiGe/luci-theme-7dollar)
 

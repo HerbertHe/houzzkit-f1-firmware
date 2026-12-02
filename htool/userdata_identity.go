@@ -36,13 +36,6 @@ func accountHome(name string) string {
 	return filepath.Join("/home", name)
 }
 
-func hardwareConfigDir() string {
-	if usesUserdataProfile() {
-		return userdataHardware
-	}
-	return "/etc/htoold"
-}
-
 func hostDataPath(path string) string {
 	if !usesUserdataProfile() {
 		return path
@@ -137,11 +130,7 @@ func prepareApplicationDirs() error {
 	for _, path := range []string{userdataSrv, userdataPanel} {
 		failures = append(failures, checkApplicationDir(path, 0755, false))
 	}
-	if err := checkApplicationDir(userdataZigbee, 0700, true); err != nil {
-		failures = append(failures, err)
-	} else {
-		failures = append(failures, checkApplicationDir(userdataHardware, 0700, true))
-	}
+
 	return errors.Join(failures...)
 }
 

@@ -38,7 +38,8 @@ jobs:
             if [[ "$os" == windows ]]; then suffix=.exe; fi
             GOOS="$os" GOARCH="$arch" go build -trimpath -o "$output/htool-archive-$os-$arch$suffix" ./cmd/htool-archive
           done
-          (cd "$output" && sha256sum htool* > SHA256SUMS)
+          cp GORILLA-WEBSOCKET-LICENSE "$output/"
+          (cd "$output" && sha256sum htool* GORILLA-WEBSOCKET-LICENSE > SHA256SUMS)
       - uses: actions/upload-artifact@v6
         with:
           name: htool-backup-tools

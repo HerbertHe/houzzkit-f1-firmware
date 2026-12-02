@@ -180,7 +180,6 @@ func backupInventory(ctx context.Context, profile string) (portable.Manifest, []
 	m := portable.Manifest{Version: portable.Version, Created: time.Now().UTC(), Kind: "backup", Profile: profile,
 		Distribution: sourcePlatform(), Architecture: runtime.GOARCH, Firmware: fw.Version, Device: backupDeviceIdentity(), Sensitive: true}
 	sources := []backupSource{
-		pathSource("zigbee", "设备映射", hardwareConfigDir()),
 		pathSource("panel-config", "1Panel 配置", hostDataPath("/opt/1panel/conf")),
 		pathSource("panel-db", "1Panel 数据库备份", hostDataPath("/opt/1panel/db")),
 		pathSource("panel-compose", "1Panel 编排", hostDataPath("/opt/1panel/docker/compose")),

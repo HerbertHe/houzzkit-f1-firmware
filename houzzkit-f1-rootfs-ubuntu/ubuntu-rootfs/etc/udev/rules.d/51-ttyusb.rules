@@ -1,1 +1,2 @@
 SUBSYSTEM=="tty", KERNEL=="ttyUSB[0-9]*", GROUP="tty", MODE="0666"
+SUBSYSTEM=="tty", KERNEL=="ttyUSB0", SYMLINK+="zigbee_dongle"

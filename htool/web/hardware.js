@@ -28,69 +28,24 @@ async function hardwareFetch(path, options) {
 }
 
 if (hardwareRoute === "/") {
-  const select = byID("coordinator");
-  const status = byID("mapping-status");
-  const refresh = byID("mapping-refresh");
-  const bind = byID("mapping-bind");
-  const unbind = byID("mapping-unbind");
-  let candidates = [];
-  let mapping;
-  let busy = false;
+  const status = byID("coordinator-status");
+  const refresh = byID("coordinator-refresh");
 
-  function identityText(id) {
-    if (!id) return "";
-    if (id.kind === "uart") return id.topology;
-    return [id.vendor + ":" + id.product, id.interface, id.serial || id.topology].filter(Boolean).join(" · ");
-  }
-
-  function syncControls() {
-    const candidate = candidates.find((c) => c.id === select.value);
-    byID("candidate-details").textContent = candidate ? identityText(candidate.identity) : "";
-    bind.querySelector(".button-label").textContent = mapping?.binding ? "更换绑定" : "绑定设备";
-    bind.disabled = busy || !candidate?.available;
-    unbind.disabled = busy || !mapping?.binding;
-    refresh.disabled = busy;
-  }
-
-  function display(result) {
-    const previous = mapping?.revision === result.revision ? select.value : "";
-    mapping = result;
-    candidates = result.candidates || [];
-    const device = result.device ? result.device + " → " + result.alias : identityText(result.binding);
-    status.textContent = [stateLabels[result.state] || result.state, device].filter(Boolean).join(" · ");
-    select.replaceChildren(new Option("请选择设备", ""));
-    for (const c of candidates) {
-      const option = new Option(c.label + " · " + c.path, c.id);
-      option.disabled = !c.available;
-      select.add(option);
-    }
-    if (candidates.some((c) => c.id === previous && c.available)) select.value = previous;
-    byID("mapping-controls").hidden = false;
-  }
-
-  async function load(operation, candidate) {
-    if (busy) return;
-    busy = true;
-    syncControls();
+  async function load() {
+    if (refresh.disabled) return;
+    refresh.disabled = true;
     try {
-      const data = operation ? await hardwareFetch("/api/v1/hardware/binding", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({operation, candidate, revision: mapping?.revision}),
-      }) : await hardwareFetch("/api/v1/hardware");
-      display(data.mapping);
+      const {coordinator} = await hardwareFetch("/api/v1/hardware");
+      const {state, device, detail} = coordinator;
+      status.textContent = [stateLabels[state] || state, device, detail].filter(Boolean).join(" · ");
     } catch (error) {
       status.textContent = error.message;
     } finally {
-      busy = false;
-      syncControls();
+      refresh.disabled = false;
     }
   }
 
-  select.addEventListener("change", syncControls);
-  refresh.addEventListener("click", () => load());
-  bind.addEventListener("click", () => load("bind", select.value));
-  unbind.addEventListener("click", () => load("unbind"));
+  refresh.addEventListener("click", load);
   byID("copy-compose").addEventListener("click", async (event) => {
     const button = event.currentTarget;
     try {

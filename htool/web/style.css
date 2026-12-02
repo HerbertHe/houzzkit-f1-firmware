@@ -104,3 +104,35 @@ pre { background: var(--stage); border: 1px solid var(--line); border-radius: 8p
 .workbench .action-button:hover:not(:disabled) { border-color: var(--accent); }
 .workbench footer { flex-wrap: wrap; }
 .sidebar nav .external-icon { margin-inline-start: auto; width: 14px; height: 14px; flex-basis: 14px; }
+
+.serial-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+  gap: .75rem;
+  align-items: end;
+}
+
+.serial-grid select,
+#serial-input {
+  width: 100%;
+}
+
+.serial-toggle {
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+}
+
+#serial-log {
+  min-height: 12rem;
+  max-height: 26rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#serial-input {
+  font: inherit;
+  color: inherit;
+  resize: vertical;
+}

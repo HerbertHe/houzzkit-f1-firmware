@@ -14,7 +14,7 @@ done
 install -d "$rootfs/usr/lib/firmware" "$rootfs/etc/systemd/network" \
   "$rootfs/etc/ssh/sshd_config.d" \
   "$rootfs/etc/docker" "$rootfs/etc/sysctl.d" "$rootfs/etc/udev/rules.d"
-# Keep serial device permissions identical in the Ubuntu and Armbian images.
+# Share serial permissions and the fixed Zigbee alias with Ubuntu.
 install -m 0644 "$ubuntu_udev_rules/51-tty.rules" "$ubuntu_udev_rules/51-ttyusb.rules" \
   "$rootfs/etc/udev/rules.d/"
 rsync -a "$firmware/" "$rootfs/usr/lib/firmware/"

@@ -343,6 +343,10 @@ def verify(root, flavor, image):
     for rule in TTY_RULES:
         if 'MODE="0666"' not in (root / "etc/udev/rules.d" / rule).read_text():
             raise ValueError(f"{rule}: expected shared TTY device permissions")
+    coordinator_rule = 'SUBSYSTEM=="tty", KERNEL=="ttyUSB0", SYMLINK+="zigbee_dongle"'
+    usb_serial_rules = (root / "etc/udev/rules.d/51-ttyusb.rules").read_text().splitlines()
+    if coordinator_rule not in usb_serial_rules:
+        raise ValueError("51-ttyusb.rules: expected the fixed Zigbee compatibility alias")
     helper = root / PTP_HELPER.lstrip("/")
     if helper.is_file():
         mode = helper.stat().st_mode

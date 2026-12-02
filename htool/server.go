@@ -67,7 +67,7 @@ func redirectHTTPS(w http.ResponseWriter, r *http.Request) {
 	}
 	path := "/"
 	switch r.URL.Path {
-	case "/welcome", "/login", "/hardware/boot-checks", "/firmware", "/storage", "/logs", panelPagePath:
+	case "/welcome", "/login", "/hardware/boot-checks", "/hardware/serial", "/firmware", "/storage", "/logs", panelPagePath:
 		path = r.URL.Path
 	}
 	http.Redirect(w, r, "https://"+host+path, http.StatusTemporaryRedirect)
@@ -134,10 +134,15 @@ func (h webHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.maintain(w, r, host, route)
 		return
 	}
+	if r.URL.Path == "/hardware/serial" {
+		w.Header().Set("Content-Security-Policy", w.Header().Get("Content-Security-Policy")+"; connect-src 'self' wss://"+host)
+	}
 	switch r.URL.Path {
+	case "/api/v1/serial/ports", "/api/v1/serial/socket":
+		h.serialHTTP(w, r, host)
 	case "/api/v1/firmware", "/api/v1/firmware/check":
 		h.firmware(w, r, host)
-	case "/api/v1/setup", "/api/v1/login", "/api/v1/logout", "/api/v1/hardware/binding":
+	case "/api/v1/setup", "/api/v1/login", "/api/v1/logout":
 		if !allowMethod(w, r, http.MethodPost) {
 			return
 		}
@@ -165,8 +170,6 @@ func (h webHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.login(w, r)
 		case "/api/v1/logout":
 			h.logout(w, r)
-		case "/api/v1/hardware/binding":
-			h.hardware(w, r, "")
 		}
 	case "/api/v1/setup/status":
 		if allowMethod(w, r, http.MethodGet) {
@@ -178,17 +181,17 @@ func (h webHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/api/v1/hardware", "/api/v1/hardware/boot-reports":
 		if allowMethod(w, r, http.MethodGet) {
-			operation := "mapping"
+			operation := "coordinator"
 			if r.URL.Path == "/api/v1/hardware/boot-reports" {
 				operation = "reports"
 			}
 			h.hardware(w, r, operation)
 		}
-	case "/style.css", "/app.js", "/login.js", "/workspace.js", "/hardware.js", "/maintenance.js", "/firmware.js", "/icons.svg":
+	case "/style.css", "/app.js", "/login.js", "/workspace.js", "/hardware.js", "/maintenance.js", "/firmware.js", "/serial.js", "/icons.svg":
 		if allowMethod(w, r, http.MethodGet, http.MethodHead) {
 			http.ServeFileFS(w, r, assets, "web"+r.URL.Path)
 		}
-	case "/", "/welcome", "/login", "/hardware/boot-checks", "/firmware", "/storage", "/logs", panelPagePath, "/api/v1/workbench":
+	case "/", "/welcome", "/login", "/hardware/boot-checks", "/hardware/serial", "/firmware", "/storage", "/logs", panelPagePath, "/api/v1/workbench":
 		if allowMethod(w, r, http.MethodGet, http.MethodHead) {
 			h.page(w, r)
 		}

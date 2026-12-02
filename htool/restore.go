@@ -102,7 +102,7 @@ func findRestorePlan(ctx context.Context, report portable.Report) restorePlan {
 				o.Reason += "，文件只取回到管理员目录"
 			}
 		case "zigbee":
-			o.Target = hardwareConfigDir()
+			o.Reason = "固件固定使用 /dev/ttyUSB0，旧设备映射无需还原"
 		case "volume":
 			if !compatible {
 				o.Action = "recover-files"

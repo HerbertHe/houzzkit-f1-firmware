@@ -16,3 +16,5 @@
 [检查脚本](../.github/scripts/check-firmware-contracts.py)校验项目索引和技能的本地链接、GPT 文件与实际 BSP 解析结果，以及列入发布的 OTA/Recovery 文件名、顺序和大小。脚本读取构建产物的清单和文件元数据。字节摘要及故障回滚由设备端、配套测试和实机验收覆盖。
 
 随代码更新变动的入口、下游影响或验证方式。技能只保留专题核对细节，索引只保留用于定位和验证的入口。
+
+[HOUZZKitOS 原厂固件逆向报告](houzzkitos-firmware-reverse-engineering.md)集中记录串口、Zigbee、板级比对、实时诊断和 SSD 事件处理证据。

@@ -57,6 +57,18 @@ func TestDirectoryCapacityAccountsOnlyForCandidate(t *testing.T) {
 		DownloadBytes: 100, DownloadSHA256: sum, Assets: []File{{Name: SingleAsset, Bytes: 100, SHA256: sum}},
 		Boot: File{Name: "boot.tar", Bytes: 50, SHA256: sum}, Rootfs: File{Name: "rootfs.tar", Bytes: 500, SHA256: sum},
 		DeploymentBytes: 512, DeploymentInodes: 7}
+	device := Device{Board: m.Board, Architecture: m.Architecture, Flavor: m.Flavor, Layout: m.Layout,
+		RecoveryVersion: 2, RecoveryProtocol: 2, ControlProtocol: 2, DataSchema: 2, ConfirmedSequence: m.ReleaseSequence}
+	if err := m.CheckCompatibility(device); err == nil {
+		t.Fatal("normal OTA accepted a reinstall")
+	}
+	if err := m.CheckRecoveryCompatibility(device); err != nil {
+		t.Fatalf("Recovery rejected a same-version package: %v", err)
+	}
+	device.ConfirmedSequence++
+	if err := m.CheckRecoveryCompatibility(device); err == nil {
+		t.Fatal("Recovery accepted a downgrade")
+	}
 	c := Capacity{BootBytes: 50, FreeBytes: WorkspaceBytes + 700, FreeInodes: WorkspaceInodes + 7, ReserveBytes: 80}
 	required, err := m.Preflight(c)
 	if err != nil || required != WorkspaceBytes+612 {

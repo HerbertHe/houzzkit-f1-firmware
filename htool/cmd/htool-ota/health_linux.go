@@ -37,6 +37,7 @@ type deviceTask struct {
 	Management []managementAddress    `json:"management,omitempty"`
 	Network    *managementNetwork     `json:"network,omitempty"`
 	PanelBytes uint64                 `json:"panel_bytes,omitempty"`
+	WebRepair  bool                   `json:"web_repair,omitempty"`
 }
 
 const otaTask = sharedControlDir + "/task.json"
@@ -231,7 +232,7 @@ func runtimeAllowed() error {
 	if err := readTrustedJSON(firmwareMetadata, false, &installed); err != nil {
 		return err
 	}
-	seq, err := fwcheck.ReleaseSequence(installed.Version, installed.Flavor)
+	seq, err := otaSequences(installed)
 	if err != nil || installed.Layout != recoveryLayout && installed.Layout != otabundle.DirectoryLayout || installed.Board != "houzzkit-force1" {
 		return errors.New("cannot identify the running OTA firmware")
 	}
@@ -333,7 +334,7 @@ func confirmDevice() error {
 	if installed.Layout != recoveryLayout && installed.Layout != otabundle.DirectoryLayout || installed.Board != "houzzkit-force1" {
 		return errors.New("this device has no OTA baseline")
 	}
-	sequence, err := fwcheck.ReleaseSequence(installed.Version, installed.Flavor)
+	sequence, err := otaSequences(installed)
 	if err != nil {
 		return err
 	}
@@ -378,6 +379,12 @@ func confirmDevice() error {
 			reportOTA(task.Candidate.Version, "validating", 0, 0)
 			if err := otaHealth(ctx); err != nil {
 				return err
+			}
+			if task.WebRepair {
+				now, err := managementAddresses(ctx)
+				if err != nil || len(now) == 0 {
+					return errors.New("恢复后的管理网口尚无可用地址")
+				}
 			}
 			if len(task.Management) > 0 {
 				now, err := managementAddresses(ctx)
@@ -461,6 +468,10 @@ func cleanCompletedTask(installed fwcheck.Metadata, current otarecovery.BootReco
 	}
 	old := installed.Version == task.Installed.Version && installed.SourceCommit == task.Installed.SourceCommit
 	candidate := installed.Version == task.Candidate.Version && installed.SourceCommit == task.Candidate.SourceCommit
+	if installed.Layout == otabundle.DirectoryLayout {
+		old = old && current.ConfirmedSequence == task.Control.ConfirmedSequence
+		candidate = candidate && current.ConfirmedSequence == task.Control.TrialSequence
+	}
 	if !task.Completed {
 		// The task is stored before Ready is committed. A reboot in that
 		// window boots the old system with the original confirmed record.
@@ -480,9 +491,10 @@ func cleanCompletedTask(installed fwcheck.Metadata, current otarecovery.BootReco
 		task.Result = "trial-failed"
 	}
 	record := struct {
-		Version string `json:"version"`
-		Result  string `json:"result"`
-	}{task.Candidate.Version, task.Result}
+		Version       string `json:"version"`
+		Result        string `json:"result"`
+		ReinstallApps bool   `json:"reinstallApps,omitempty"`
+	}{task.Candidate.Version, task.Result, task.WebRepair && candidate}
 	reportOTA(task.Candidate.Version, "cleaning", 0, 0)
 	if err := writeDeviceJSON(sharedControlDir+"/last-result.json", record); err != nil {
 		return err

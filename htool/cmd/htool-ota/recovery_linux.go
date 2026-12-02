@@ -14,7 +14,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -514,14 +516,25 @@ func recoveryInit() error {
 		time.Sleep(500 * time.Millisecond)
 	}
 	ctx := context.Background()
-	if disk, diskErr := findDirectoryDisk(ctx); diskErr == nil {
-		err = runDirectoryRecovery(disk)
+	disk, diskErr := findDirectoryDisk(ctx)
+	manual := false
+	if diskErr == nil {
+		cmdline, err := os.ReadFile("/proc/cmdline")
+		if err != nil {
+			return err
+		}
+		manual = slices.Contains(strings.Fields(string(cmdline)), "houzzkit.web-recovery=1")
+	}
+	if diskErr == nil {
+		err = runDirectoryRecovery(disk, manual)
 	} else if errors.Is(diskErr, os.ErrNotExist) {
 		err = runRecoveryOTA(ctx)
 	} else {
 		err = diskErr
 	}
 	switch {
+	case manual && (err == nil || errors.Is(err, errNoRecoveryTask)):
+		return serveWebRecovery(disk)
 	case err == nil:
 		syscall.Sync()
 		return syscall.Reboot(syscall.LINUX_REBOOT_CMD_RESTART)

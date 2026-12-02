@@ -34,8 +34,14 @@ void houzzkit_ota_bootcmd(bool recovery)
 	if (strcmp(root.uuid, "614e0000-0000-4b53-8000-1d28000054aa"))
 		return;
 	if (recovery || !f1_ota_sequence) {
+		const char *mode = env_get("reboot_mode");
+		bool key = mode && !strcmp(mode, "recovery-key");
+
 		env_set("reboot_mode", "recovery");
-		env_set("bootcmd", "boot_fit; download");
+		if (key)
+			env_set("bootcmd", "setenv bootargs ${bootargs} houzzkit.web-recovery=1; boot_fit; download");
+		else
+			env_set("bootcmd", "boot_fit; download");
 		return;
 	}
 	index = part_get_info_by_name_strict(desc, "boot", &boot);

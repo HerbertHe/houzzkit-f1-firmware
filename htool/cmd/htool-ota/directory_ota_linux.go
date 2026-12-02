@@ -81,15 +81,22 @@ func directoryIdentity(installed fwcheck.Metadata, sequence uint64) otabundle.De
 }
 
 func directorySequence(installed fwcheck.Metadata) (uint64, error) {
-	seq, err := fwcheck.ReleaseSequence(installed.Version, installed.Flavor)
-	if err != nil || installed.Board != "houzzkit-force1" || installed.Layout != otabundle.DirectoryLayout {
-		return 0, errors.New("directory OTA firmware identity is invalid")
+	id, err := deploymentSequence()
+	if err != nil {
+		return 0, err
 	}
-	booted, err := deploymentSequence()
-	if err != nil || booted != seq {
-		return 0, errors.New("running directory deployment does not match firmware identity")
+	return id, checkDirectoryDeployment("/", installed, id)
+}
+
+func directoryTargetID(current, release uint64) uint64 {
+	return max(current+1, release)
+}
+
+func otaSequences(installed fwcheck.Metadata) (uint64, error) {
+	if installed.Layout == otabundle.DirectoryLayout {
+		return directorySequence(installed)
 	}
-	return seq, nil
+	return fwcheck.ReleaseSequence(installed.Version, installed.Flavor)
 }
 
 func stageValidation(dir string) error {
@@ -240,7 +247,11 @@ func directoryPreflight(installed fwcheck.Metadata, version, action string, sour
 			return err
 		}
 	}
-	if err := manifest.CheckCompatibility(directoryIdentity(installed, seq)); err != nil {
+	release, err := fwcheck.ReleaseSequence(installed.Version, installed.Flavor)
+	if err != nil {
+		return err
+	}
+	if err := manifest.CheckCompatibility(directoryIdentity(installed, release)); err != nil {
 		return err
 	}
 	panelBytes, err := panelRecoveryBytes(fetchCtx)
@@ -258,7 +269,8 @@ func directoryPreflight(installed fwcheck.Metadata, version, action string, sour
 	}
 	if action == "download" {
 		// A failed/cancelled extraction can be restarted from the verified archive.
-		if err := removeCandidateDirectories(disk, manifest.ReleaseSequence, true); err != nil {
+		id := directoryTargetID(seq, manifest.ReleaseSequence)
+		if err := removeCandidateDirectories(disk, id, true); err != nil {
 			return err
 		}
 		return stageDevice(manifest, raw, func(staged uint64) error {
@@ -269,7 +281,7 @@ func directoryPreflight(installed fwcheck.Metadata, version, action string, sour
 				return err
 			}
 			reportOTA(manifest.Version, "unpacking", 0, 0)
-			return extractDirectoryCandidate(disk, manifest)
+			return extractDirectoryCandidate(disk, manifest, id)
 		}, stage)
 	}
 	required, err := space(0)
@@ -331,6 +343,14 @@ func removeCandidateDirectories(disk directoryDisk, seq uint64, stagingOnly bool
 }
 
 func clearDirectoryStage(disk directoryDisk) error {
+	id, err := deploymentSequence()
+	if err != nil {
+		return err
+	}
+	return clearDirectoryStageForID(disk, id)
+}
+
+func clearDirectoryStageForID(disk directoryDisk, id uint64) error {
 	if err := ownedStage(); errors.Is(err, os.ErrNotExist) {
 		return removeStage()
 	} else if err != nil {
@@ -353,7 +373,7 @@ func clearDirectoryStage(disk directoryDisk) error {
 	if err != nil || m.Layout != otabundle.DirectoryLayout {
 		return errors.New("unknown staged directory OTA")
 	}
-	if err := removeCandidateDirectories(disk, m.ReleaseSequence, true); err != nil {
+	if err := removeCandidateDirectories(disk, directoryTargetID(id, m.ReleaseSequence), true); err != nil {
 		return err
 	}
 	return removeStage()
@@ -385,7 +405,7 @@ func directoryBootConfig(seq uint64) string {
 		path, path, path, seq)
 }
 
-func extractDirectoryCandidate(disk directoryDisk, m otabundle.Manifest) error {
+func extractDirectoryCandidate(disk directoryDisk, m otabundle.Manifest, id uint64) error {
 	if err := streamDirectoryArchives(m, func(i int, input io.Reader) error {
 		if i == 0 {
 			return otabundle.CheckTree(input, 5, true)
@@ -395,7 +415,7 @@ func extractDirectoryCandidate(disk directoryDisk, m otabundle.Manifest) error {
 		return err
 	}
 	return writableDirectoryBoot(disk, func(boot string) error {
-		dirs := [2]string{stagedDirectory(boot, m.ReleaseSequence), stagedDirectory(physicalRoot, m.ReleaseSequence)}
+		dirs := [2]string{stagedDirectory(boot, id), stagedDirectory(physicalRoot, id)}
 		success := false
 		defer func() {
 			if !success {
@@ -427,6 +447,14 @@ func extractDirectoryCandidate(disk directoryDisk, m otabundle.Manifest) error {
 		bootConf, err := readSmall(filepath.Join(dirs[0], "extlinux.conf"), 4096)
 		if err != nil || string(bootConf) != directoryBootConfig(m.ReleaseSequence) {
 			return errors.New("staged boot configuration does not select the matching deployment")
+		}
+		if id != m.ReleaseSequence {
+			if err := os.WriteFile(filepath.Join(dirs[0], "extlinux.conf"), []byte(directoryBootConfig(id)), 0644); err != nil {
+				return err
+			}
+			if err := writeExclusive(filepath.Join(dirs[1], deploymentIDFile), []byte(strconv.FormatUint(id, 10)+"\n")); err != nil {
+				return err
+			}
 		}
 		var candidate fwcheck.Metadata
 		if err := readTrustedJSON(filepath.Join(dirs[1], firmwareMetadata), false, &candidate); err != nil {
@@ -476,9 +504,14 @@ func directoryInstall(installed fwcheck.Metadata, version string) (result error)
 	if m.Version != version {
 		return errors.New("requested directory deployment is not staged")
 	}
-	if err := m.CheckCompatibility(directoryIdentity(installed, seq)); err != nil {
+	release, err := fwcheck.ReleaseSequence(installed.Version, installed.Flavor)
+	if err != nil {
 		return err
 	}
+	if err := m.CheckCompatibility(directoryIdentity(installed, release)); err != nil {
+		return err
+	}
+	id := directoryTargetID(seq, m.ReleaseSequence)
 	f, err := openOTABlock(diskNode(disk.control))
 	if err != nil {
 		return err
@@ -512,7 +545,7 @@ func directoryInstall(installed fwcheck.Metadata, version string) (result error)
 		return errors.New("not enough space to prepare persistent application settings")
 	}
 
-	newRoot := stagedDirectory(physicalRoot, m.ReleaseSequence)
+	newRoot := stagedDirectory(physicalRoot, id)
 	var candidate fwcheck.Metadata
 	if err := readTrustedJSON(filepath.Join(newRoot, firmwareMetadata), false, &candidate); err != nil {
 		return err
@@ -521,17 +554,24 @@ func directoryInstall(installed fwcheck.Metadata, version string) (result error)
 		candidate.Flavor != m.Flavor || candidate.Board != m.Board {
 		return errors.New("staged directory deployment identity changed")
 	}
-	cmd := exec.CommandContext(ctx, "/usr/local/bin/htoold", "prepare-directory-ota", strconv.FormatUint(m.ReleaseSequence, 10))
+	cmd := exec.CommandContext(ctx, "/usr/local/bin/htoold", "prepare-directory-ota", strconv.FormatUint(id, 10))
 	cmd.Env = append(os.Environ(), "HTOOL_OTA_PANEL_BUDGET="+strconv.FormatUint(panelBytes, 10))
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		// A partial replay is not an installable candidate; download can reuse the archives.
-		return errors.Join(err, invalidateReady(), removeCandidateDirectories(disk, m.ReleaseSequence, true))
+		return errors.Join(err, invalidateReady(), removeCandidateDirectories(disk, id, true))
 	}
+	return promoteDirectory(disk, f, current, installed, candidate, m.Version, digest, id, management, &network,
+		func() error { return exec.CommandContext(ctx, "/usr/bin/systemctl", "--no-block", "reboot").Run() })
+}
+
+func promoteDirectory(disk directoryDisk, f *os.File, current otarecovery.BootRecord, installed, candidate fwcheck.Metadata,
+	version string, digest [32]byte, id uint64, management []managementAddress, network *managementNetwork, restart func() error) (result error) {
+	newRoot := stagedDirectory(physicalRoot, id)
 	ready := otarecovery.BootRecord{Generation: current.Generation + 1, Phase: otarecovery.BootReady,
-		ConfirmedSequence: seq, TrialSequence: m.ReleaseSequence, ManifestSHA256: digest}
+		ConfirmedSequence: current.ConfirmedSequence, TrialSequence: id, ManifestSHA256: digest}
 	task := deviceTask{Control: ready, Installed: installed, Candidate: candidate, Management: management,
-		Network: &network, State: otarecovery.State{Phase: otarecovery.Ready}}
+		Network: network, State: otarecovery.State{Phase: otarecovery.Ready}, WebRepair: restart == nil}
 	if err := writeDeviceJSON(otaTask, task); err != nil {
 		return err
 	}
@@ -544,24 +584,26 @@ func directoryInstall(installed fwcheck.Metadata, version string) (result error)
 		if err := cancelDirectoryInstall(f, task); err != nil {
 			result = errors.Join(result, err)
 		}
-		retry, stop := context.WithTimeout(context.Background(), 5*time.Second)
-		defer stop()
-		if err := exec.CommandContext(retry, "/usr/bin/systemctl", "--no-block", "start", "htool-ota-confirm.service").Run(); err != nil {
-			result = errors.Join(result, err)
+		if _, err := os.Stat("/run/systemd/system"); err == nil {
+			retry, stop := context.WithTimeout(context.Background(), 5*time.Second)
+			defer stop()
+			if err := exec.CommandContext(retry, "/usr/bin/systemctl", "--no-block", "start", "htool-ota-confirm.service").Run(); err != nil {
+				result = errors.Join(result, err)
+			}
 		}
 	}()
 	if err := otarecovery.CommitBootControl(f, current, ready); err != nil {
 		return err
 	}
 	if err := writableDirectoryBoot(disk, func(boot string) error {
-		if err := os.Rename(stagedDirectory(boot, m.ReleaseSequence), deploymentPath(boot, m.ReleaseSequence)); err != nil {
+		if err := os.Rename(stagedDirectory(boot, id), deploymentPath(boot, id)); err != nil {
 			return err
 		}
 		return syncDir(filepath.Join(boot, "deployments"))
 	}); err != nil {
 		return err
 	}
-	if err := os.Rename(newRoot, deploymentPath(physicalRoot, m.ReleaseSequence)); err != nil {
+	if err := os.Rename(newRoot, deploymentPath(physicalRoot, id)); err != nil {
 		return err
 	}
 	if err := syncDir(filepath.Join(physicalRoot, "deployments")); err != nil {
@@ -581,7 +623,10 @@ func directoryInstall(installed fwcheck.Metadata, version string) (result error)
 		return err
 	}
 	reportOTA(version, "shutting-down", 0, 0)
-	return exec.CommandContext(ctx, "/usr/bin/systemctl", "--no-block", "reboot").Run()
+	if restart != nil {
+		return restart()
+	}
+	return nil
 }
 
 func cancelDirectoryInstall(f *os.File, task deviceTask) error {
@@ -628,7 +673,7 @@ func restoreDirectorySelection(f *os.File, current otarecovery.BootRecord) error
 	return otarecovery.CommitBootControl(f, current, next)
 }
 
-func runDirectoryRecovery(disk directoryDisk) error {
+func runDirectoryRecovery(disk directoryDisk, manual bool) error {
 	if err := os.MkdirAll(physicalRoot, 0700); err != nil {
 		return err
 	}
@@ -656,10 +701,7 @@ func runDirectoryRecovery(disk directoryDisk) error {
 	}
 	defer f.Close()
 	current, recordErr := otarecovery.ReadBootControl(f)
-	if recordErr == nil && current.Phase == otarecovery.BootConfirmed {
-		if current.ConfirmedSequence == task.Control.ConfirmedSequence && current.Generation == task.Control.Generation-1 {
-			return nil
-		}
+	if recordErr == nil && (current.Phase == otarecovery.BootConfirmed || current.Phase == otarecovery.BootRestored) {
 		return errNoRecoveryTask
 	}
 	if recordErr == nil && (current.ConfirmedSequence != task.Control.ConfirmedSequence ||
@@ -677,22 +719,24 @@ func runDirectoryRecovery(disk directoryDisk) error {
 		old.Flavor != task.Installed.Flavor || old.Layout != otabundle.DirectoryLayout {
 		return errors.New("rollback deployment identity does not match the directory OTA task")
 	}
-	if err := writableDirectoryBoot(disk, func(boot string) error {
-		path := deploymentPath(boot, task.Control.ConfirmedSequence)
-		for _, name := range []string{"Image", "board.dtb", "initrd", "extlinux.conf"} {
-			entry := filepath.Join(path, name)
-			info, err := os.Lstat(entry)
-			if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-				return fmt.Errorf("rollback boot file %s is missing", name)
+	if !manual {
+		if err := writableDirectoryBoot(disk, func(boot string) error {
+			path := deploymentPath(boot, task.Control.ConfirmedSequence)
+			for _, name := range []string{"Image", "board.dtb", "initrd", "extlinux.conf"} {
+				entry := filepath.Join(path, name)
+				info, err := os.Lstat(entry)
+				if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+					return fmt.Errorf("rollback boot file %s is missing", name)
+				}
 			}
+			config, err := readSmall(filepath.Join(path, "extlinux.conf"), 4096)
+			if err != nil || string(config) != directoryBootConfig(task.Control.ConfirmedSequence) {
+				return errors.New("rollback boot configuration does not match the previous deployment")
+			}
+			return nil
+		}); err != nil {
+			return err
 		}
-		config, err := readSmall(filepath.Join(path, "extlinux.conf"), 4096)
-		if err != nil || string(config) != directoryBootConfig(task.Control.ConfirmedSequence) {
-			return errors.New("rollback boot configuration does not match the previous deployment")
-		}
-		return nil
-	}); err != nil {
-		return err
 	}
 	if recordErr != nil {
 		task.Result, task.Completed = "control-interrupted", true

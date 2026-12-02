@@ -190,6 +190,14 @@ type Device struct {
 }
 
 func (m Manifest) CheckCompatibility(d Device) error {
+	return m.checkCompatibility(d, false)
+}
+
+func (m Manifest) CheckRecoveryCompatibility(d Device) error {
+	return m.checkCompatibility(d, true)
+}
+
+func (m Manifest) checkCompatibility(d Device, reinstall bool) error {
 	if err := m.Validate(); err != nil {
 		return err
 	}
@@ -201,7 +209,8 @@ func (m Manifest) CheckCompatibility(d Device) error {
 		d.ControlProtocol != m.ControlProtocol || d.DataSchema != m.DataSchema {
 		return errors.New("incompatible Recovery, boot-control or shared-data protocol")
 	}
-	if d.ConfirmedSequence == 0 || m.ReleaseSequence <= d.ConfirmedSequence {
+	if d.ConfirmedSequence == 0 || m.ReleaseSequence < d.ConfirmedSequence ||
+		(!reinstall && m.ReleaseSequence == d.ConfirmedSequence) {
 		return errors.New("OTA requires a known confirmed sequence and a newer release")
 	}
 	return nil

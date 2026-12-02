@@ -128,6 +128,27 @@ func deploymentPath(parent string, seq uint64) string {
 	return filepath.Join(parent, "deployments", strconv.FormatUint(seq, 10))
 }
 
+const deploymentIDFile = "/etc/houzzkit-deployment-id"
+
+func checkDirectoryDeployment(root string, meta fwcheck.Metadata, id uint64) error {
+	release, err := fwcheck.ReleaseSequence(meta.Version, meta.Flavor)
+	if err != nil || id == 0 || meta.Layout != otabundle.DirectoryLayout || meta.Board != "houzzkit-force1" {
+		return errors.New("invalid directory deployment identity")
+	}
+	path := filepath.Join(root, deploymentIDFile)
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) && id == release {
+		return nil
+	}
+	if err := trustedFile(path, true); err != nil {
+		return err
+	}
+	value, err := readSmall(path, 32)
+	if err != nil || string(value) != strconv.FormatUint(id, 10)+"\n" {
+		return errors.New("deployment ID does not match boot control")
+	}
+	return nil
+}
+
 func directoryRootInit(seq uint64) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -168,9 +189,8 @@ func directoryRootInit(seq uint64) error {
 	if err := readTrustedJSON(filepath.Join(root, firmwareMetadata), false, &meta); err != nil {
 		return err
 	}
-	number, err := fwcheck.ReleaseSequence(meta.Version, meta.Flavor)
-	if err != nil || number != seq || meta.Layout != otabundle.DirectoryLayout || meta.Board != "houzzkit-force1" {
-		return errors.New("selected deployment metadata is invalid")
+	if err := checkDirectoryDeployment(root, meta, seq); err != nil {
+		return err
 	}
 	for _, directory := range []string{root, filepath.Join(sysroot, "userdata")} {
 		info, err := os.Lstat(directory)

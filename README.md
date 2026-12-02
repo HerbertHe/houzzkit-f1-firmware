@@ -170,6 +170,10 @@ Ubuntu 和 Armbian 均预装 Docker 和 Compose v2，1Panel 由用户自行安�
 
 同布局 OTA 保留 root 和用户凭据、设备密钥、家目录、受管网络配置及 Docker 持久数据。升级前会列出需要调整的容器挂载、Compose 文件和宿主配置。手动安装的 APT 软件需在升级后重新安装。符合兼容条件的 1Panel v2 ARM64 原生安装沿用原有面板数据及服务状态。 [目录 OTA 使用与验收](docs/directory-ota.md)
 
+### 网页 Recovery
+
+断开 USB 刷机线，用设备恢复键进入独立 Recovery。电脑直连管理网口，等待 DHCP 分配地址后打开 `http://192.168.55.1/`。页面可上传同发行版的 `.recovery.tar`，也可同时选择清单与所有 OTA 分卷。支持重装当前版本，保留共享的 `/userdata`。恢复后请按工作台提示重新安装自行安装的程序并沿用原数据路径。支持该入口的 Recovery 随 USB 整包安装。 [网页恢复步骤](docs/recovery-web.md)
+
 ### GitHub Actions
 
 - **Ubuntu** 使用仓库中的 Ubuntu 24.04 ARM64 根文件树。**Armbian** 则由固定版本的官方 Build Framework 生成 Noble ARM64 Minimal 用户态，然后加入 F1 的固件文件、首启配置和相匹配的 BSP 内核模块。

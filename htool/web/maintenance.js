@@ -331,12 +331,19 @@
             "handoff-interrupted": "安装交接中断，可以重新发起安装",
           };
           const message = messages[result.last.result];
-          if (message) feedback.textContent = result.last.version + " · " + message;
+          if (result.last.reinstallApps) {
+            feedback.textContent = result.last.version + " · 网页恢复成功。请重新安装此前自行安装的程序，并沿用原数据路径。";
+          } else if (message) {
+            feedback.textContent = result.last.version + " · " + message;
+          }
         }
         const panel = result.panel || {};
         const last = result.panelLast || {};
         const version = panel.version ? " " + panel.version : "";
         panelNotice = panel.state === "manual" ? "1Panel 需要手动恢复。 " + (panel.detail || "") : "";
+        if (result.last?.reinstallApps && panel.dataOnly) {
+          panelNotice = "1Panel 数据已保留。用兼容的 1Panel v2 安装包重新安装，安装位置选 /opt，以复用原有数据库。";
+        }
         const resultText = {
           starting: "正在恢复 1Panel 服务。",
           restored: "1Panel 服务已恢复。",

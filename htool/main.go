@@ -197,8 +197,12 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) == 3 && os.Args[1] == "prepare-directory-ota" {
-		if err := prepareDirectoryIdentity(os.Args[2]); err != nil {
+	if (len(os.Args) == 3 || len(os.Args) == 4) && os.Args[1] == "prepare-directory-ota" {
+		previous := ""
+		if len(os.Args) == 4 {
+			previous = os.Args[3]
+		}
+		if err := prepareDirectoryIdentity(os.Args[2], previous); err != nil {
 			log.Fatal(err)
 		}
 		return

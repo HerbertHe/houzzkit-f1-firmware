@@ -40,8 +40,9 @@ func (m *maintenance) firmwareOTA(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/api/v1/firmware/ota" {
 		var staged struct{ Version string }
 		var last struct {
-			Version string `json:"version"`
-			Result  string `json:"result"`
+			Version       string `json:"version"`
+			Result        string `json:"result"`
+			ReinstallApps bool   `json:"reinstallApps,omitempty"`
 		}
 		provisioned := otaProvisioned()
 		directory := readFirmwareMetadata().Layout == "rockchip-gpt-directory-ota-v2"

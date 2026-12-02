@@ -120,6 +120,17 @@ jobs:
               i=$((i + 1))
             done <<< "$ota_entries"
             ota_assets+=(ota/manifest.json)
+            # GitHub limits each asset. Larger packages retain the manifest and volumes.
+            ota_bytes=$(jq -er '.download_bytes' ota/manifest.json)
+            if (( ota_bytes < 1990000000 )); then
+              repair="$tag.recovery.tar"
+              recovery_files=()
+              for asset in "${ota_assets[@]}"; do
+                [[ "${asset##*/}" == manifest.json ]] || recovery_files+=("${asset##*/}")
+              done
+              tar --format=ustar -cf "$repair" -C ota manifest.json "${recovery_files[@]}"
+              ota_assets+=("$repair")
+            fi
           fi
 
           image="$tag.img.zst"
@@ -129,6 +140,9 @@ jobs:
             printf 'BSP kernel: `%s`\n\n' "$kernel_release"
             printf 'Partition layout: `%s`\n\n' "$layout"
             printf 'Source commit: `%s`\n\n' "$SOURCE_SHA"
+            if [[ -n ${repair:-} ]]; then
+              printf 'Web Recovery package: `%s`.\n\n' "$repair"
+            fi
             printf 'Build: %s/%s/actions/runs/%s\n\n' "$GITHUB_SERVER_URL" "$GH_REPO" "$GITHUB_RUN_ID"
             if [[ -n "$PR_NUMBER" ]]; then
               printf 'Preview build from PR #%s.\n\n' "$PR_NUMBER"

@@ -50,6 +50,17 @@ def main():
 
     for path in ("/usr/bin/lsblk", "/usr/bin/findmnt", "/usr/bin/zstd", "/usr/sbin/blkid"):
         copy_elf(path, path)
+    if len(sys.argv) == 6 and sys.argv[5] == "directory":
+        ip = "/usr/bin/ip" if (root / "usr/bin/ip").is_file() else "/usr/sbin/ip"
+        copy_elf(ip, "/usr/bin/ip")
+        copy_elf("/usr/bin/tar", "/usr/bin/tar")
+        web = Path(__file__).resolve().parents[2] / "htool"
+        assets = stage / "usr/share/houzzkit-recovery"
+        assets.mkdir(parents=True)
+        for name in ("style.css", "icons.svg"):
+            shutil.copyfile(web / "web" / name, assets / name)
+        for name in ("index.html", "recovery.js"):
+            shutil.copyfile(web / "recovery-web" / name, assets / name)
 
 
 if __name__ == "__main__":

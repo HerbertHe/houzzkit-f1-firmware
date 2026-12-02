@@ -29,11 +29,12 @@ var panelVersion = regexp.MustCompile("^[vV]?2[.][0-9]+[.][0-9]+([-+][0-9A-Za-z.
 var panelLang = regexp.MustCompile("^[a-zA-Z_][a-zA-Z0-9_-]{0,19}[.]sh$")
 
 type otaPanelStatus struct {
-	State   string     `json:"state"`
-	Version string     `json:"version,omitempty"`
-	Detail  string     `json:"detail,omitempty"`
-	Bytes   uint64     `json:"bytes,omitempty"`
-	Updated *time.Time `json:"updated,omitempty"`
+	State    string     `json:"state"`
+	Version  string     `json:"version,omitempty"`
+	Detail   string     `json:"detail,omitempty"`
+	Bytes    uint64     `json:"bytes,omitempty"`
+	Updated  *time.Time `json:"updated,omitempty"`
+	DataOnly bool       `json:"dataOnly,omitempty"`
 }
 
 type otaPanelFile struct {
@@ -138,8 +139,9 @@ func inspectPanelInstallation(root string, requireData bool) (otaPanelStatus, ot
 		}
 	}
 	if !found {
-		if _, err := os.Lstat(userdataPanel + "/db/core.db"); !errors.Is(err, os.ErrNotExist) {
-			return otaPanelStatus{State: "manual", Detail: "检测到面板数据，缺少官方原生安装文件。"}, snapshot
+		if db, err := os.Lstat(userdataPanel + "/db/core.db"); !errors.Is(err, os.ErrNotExist) {
+			return otaPanelStatus{State: "manual", DataOnly: err == nil && db.Mode().IsRegular(),
+				Detail: "检测到面板数据，缺少官方原生安装文件。"}, snapshot
 		}
 		return status, snapshot
 	}

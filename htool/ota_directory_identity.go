@@ -8,12 +8,25 @@ import (
 	"strconv"
 )
 
-func prepareDirectoryIdentity(value string) error {
+func prepareDirectoryIdentity(value, previous string) error {
 	seq, err := strconv.ParseUint(value, 10, 64)
 	if err != nil || seq == 0 || value != strconv.FormatUint(seq, 10) || os.Geteuid() != 0 {
 		return errors.New("invalid directory OTA preparation request")
 	}
-	root := filepath.Join("/run/houzzkit/sysroot/deployments", ".candidate-"+value)
+	const deployments = "/run/houzzkit/sysroot/deployments"
+	oldRoot := "/"
+	if previous != "" {
+		id, err := strconv.ParseUint(previous, 10, 64)
+		if err != nil || id == 0 || id >= seq || strconv.FormatUint(id, 10) != previous {
+			return errors.New("invalid recovery source deployment")
+		}
+		oldRoot = filepath.Join(deployments, previous)
+		if resolved, err := filepath.EvalSymlinks(oldRoot); err != nil || resolved != oldRoot {
+			return errors.New("invalid recovery source directory")
+		}
+	}
+	oldEtc := filepath.Join(oldRoot, "etc")
+	root := filepath.Join(deployments, ".candidate-"+value)
 	etc := filepath.Join(root, "etc")
 	resolved, err := filepath.EvalSymlinks(etc)
 	if err != nil || resolved != etc {
@@ -35,11 +48,11 @@ func prepareDirectoryIdentity(value string) error {
 	if err != nil || !validMachineID(machineID) {
 		return errors.New("cannot verify persistent machine ID")
 	}
-	network, err := networkChanges("/etc")
+	network, err := networkChanges(oldEtc)
 	if err != nil {
 		return err
 	}
-	docker, err := dockerOTAChanges("/etc")
+	docker, err := dockerOTAChanges(oldEtc)
 	if err != nil {
 		return err
 	}
@@ -48,7 +61,7 @@ func prepareDirectoryIdentity(value string) error {
 			return err
 		}
 	}
-	accounts, err := inspectOTAAccounts("/etc", state.Username)
+	accounts, err := inspectOTAAccounts(oldEtc, state.Username)
 	if err != nil {
 		return err
 	}
@@ -81,6 +94,10 @@ func prepareDirectoryIdentity(value string) error {
 	}
 	if err := restoreDockerOTASettings(etc); err != nil {
 		return err
+	}
+	// Offline web repair keeps application data and reinstalls the stock system.
+	if previous != "" {
+		return nil
 	}
 	if err := captureOTAPanel("/"); err != nil {
 		return err

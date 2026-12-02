@@ -129,6 +129,8 @@ jobs:
                 [[ "${asset##*/}" == manifest.json ]] || recovery_files+=("${asset##*/}")
               done
               tar --format=ustar -cf "$repair" -C ota manifest.json "${recovery_files[@]}"
+              cmp <(printf '%s\n' manifest.json "${recovery_files[@]}") <(tar --seek -tf "$repair") ||
+                { echo "::error::Recovery archive entries do not match the OTA manifest"; exit 1; }
               ota_assets+=("$repair")
             fi
           fi

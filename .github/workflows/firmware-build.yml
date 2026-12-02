@@ -44,6 +44,9 @@ jobs:
           ref: ${{ env.SOURCE_SHA }}
           persist-credentials: false
 
+      - name: Check firmware layout and repository references
+        run: python3 .github/scripts/check-firmware-contracts.py
+
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26.4'
@@ -83,6 +86,9 @@ jobs:
           HOUZZKIT_OTA_LAYOUT: directory
           FIRMWARE_VERSION: ${{ inputs.firmware_version }}
         run: bash .github/scripts/build-firmware.sh "$FLAVOR"
+
+      - name: Check OTA release assets
+        run: python3 .github/scripts/check-firmware-contracts.py --ota-dir "$RUNNER_TEMP/ota"
 
       - name: Upload firmware
         uses: actions/upload-artifact@v6

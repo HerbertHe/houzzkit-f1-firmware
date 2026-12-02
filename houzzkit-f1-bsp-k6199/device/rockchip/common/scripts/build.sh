@@ -431,16 +431,8 @@ main()
 		fi
 	fi
 
-	# All pack hooks and the cached partition sizes must use the same layout.
-	if [ "${HOUZZKIT_FIXED_GPT:-0}" = 1 ] && [ -n "${HOUZZKIT_BOOT_CONTROL_IMAGE:-}" ]; then
-		if [ "${HOUZZKIT_OTA_LAYOUT:-partition}" = directory ]; then
-			RK_PARAMETER=parameter-directory-ota.txt
-		else
-			RK_PARAMETER=parameter-recovery-ota.txt
-		fi
-	fi
 	source "$PARTITION_HELPER"
-	rk_partition_init
+	rk_partition_init_firmware
 
 	set +a
 

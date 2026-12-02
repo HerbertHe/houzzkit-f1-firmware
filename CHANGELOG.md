@@ -5,6 +5,7 @@
 ## 2026-12-02
 
 - Ubuntu 和 Armbian 的目录式 OTA 固件将 boot 分区扩至 256 MiB。镜像大小由 GPT 模板决定，首启、OTA 和 Recovery 按新分区位置校验。
+- Rockchip 打包在初始化分区表前选择 OTA 模板，分区容量检查与输出镜像使用同一份 GPT 配置。
 
 ## 2026-12-01
 

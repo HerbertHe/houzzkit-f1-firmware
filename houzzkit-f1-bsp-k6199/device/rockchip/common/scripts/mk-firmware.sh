@@ -86,16 +86,12 @@ build_firmware()
 		[ "$HOUZZKIT_FIXED_GPT" = 1 ] && [ -s "$HOUZZKIT_BOOT_CONTROL_IMAGE" ] ||
 			fatal "OTA control requires a fixed layout and a seed image"
 		if [ "${HOUZZKIT_OTA_LAYOUT:-partition}" = directory ]; then
-			link_image "$CHIP_DIR/parameter-directory-ota.txt" "$RK_FIRMWARE_DIR/parameter.txt"
 			[ -s "$HOUZZKIT_DIRECTORY_BOOT_IMAGE" ] || fatal "Missing directory boot image"
 			link_image "$HOUZZKIT_DIRECTORY_BOOT_IMAGE" "$RK_FIRMWARE_DIR/boot.img"
-		else
-			link_image "$CHIP_DIR/parameter-recovery-ota.txt" "$RK_FIRMWARE_DIR/parameter.txt"
 		fi
 		link_image "$HOUZZKIT_BOOT_CONTROL_IMAGE" "$RK_FIRMWARE_DIR/ota-control.img"
-	else
-		link_image "$CHIP_DIR/$RK_PARAMETER" "$RK_FIRMWARE_DIR/parameter.txt"
 	fi
+	link_image "$CHIP_DIR/$RK_PARAMETER" "$RK_FIRMWARE_DIR/parameter.txt"
 
 	if [ "$RK_MISC_IMG" ]; then
 		link_image "$RK_IMAGE_DIR/$RK_MISC_IMG" \
@@ -143,9 +139,10 @@ build_firmware()
 		PART_SIZE_KB="$(partition_size_kb "${NAME%.img}")"
 		[ ! "$PART_SIZE_KB" -eq 0 ] || continue
 
-		FILE_SIZE_KB="$(( $(stat -Lc "%s" "$f") / 1024 ))"
-		if [ "$PART_SIZE_KB" -lt "$FILE_SIZE_KB" ]; then
-			fatal "error: $NAME's size exceed parameter's limit!"
+		FILE_SIZE_BYTES="$(stat -Lc "%s" "$f")"
+		PART_SIZE_BYTES="$(( PART_SIZE_KB * 1024 ))"
+		if [ "$PART_SIZE_BYTES" -lt "$FILE_SIZE_BYTES" ]; then
+			fatal "$NAME is $FILE_SIZE_BYTES bytes, exceeding the $PART_SIZE_BYTES byte limit in $RK_PARAMETER"
 		fi
 	done
 

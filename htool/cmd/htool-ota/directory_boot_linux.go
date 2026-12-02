@@ -80,7 +80,11 @@ func findDirectoryDisk(ctx context.Context) (directoryDisk, error) {
 		block       blockDevice
 		start, size uint64
 	}{
-		{disk.boot, 0xa000, 0x40000}, {disk.control, 0x79800, 0x800}, {disk.root, 0x7a000, 0},
+		// Keep in sync with parameter-directory-ota.txt. Legacy fixed-partition
+		// Recovery uses a separate geometry check.
+		{disk.boot, 0xa000, 0x80000},
+		{disk.control, 0xb9800, 0x800},
+		{disk.root, 0xba000, 0},
 	} {
 		part, err := directoryPartition(item.block)
 		if err != nil || part.Start != item.start || item.size != 0 && part.Sectors != item.size {

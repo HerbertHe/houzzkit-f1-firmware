@@ -16,6 +16,8 @@
 
 [Armbian 专属工作流](../.github/workflows/firmware-armbian.yml)在 Linux runner 上调用共享的 F1 Rockchip 构建和发布逻辑。上游输入使用 [version.env](../houzzkit-f1-rootfs-armbian/version.env) 固定版本和提交，调用官方 Build Framework 的 rootfs 目标。此入口只生成 ARM64 Noble Minimal 用户态，板级内核和引导部分均由现有 F1 BSP 负责。
 
+构建前检查 Noble 的 `InRelease` 索引。Ubuntu Ports 优先使用官方源，Armbian 构建使用通过检查的独立镜像。APT 在根文件系统中正常校验仓库签名。成品仍使用清华源。
+
 ```bash
 ./compile.sh rootfs houzzkit ARCH=arm64 RELEASE=noble BUILD_MINIMAL=yes BUILD_DESKTOP=no PREFER_DOCKER=yes
 ```

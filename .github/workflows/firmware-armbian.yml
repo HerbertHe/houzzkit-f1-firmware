@@ -43,7 +43,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish this tested build after the repository release gate opens
+        description: Publish this manual build to GitHub Releases
         type: boolean
         default: false
       validation_sequence:
@@ -67,7 +67,7 @@ jobs:
     uses: ./.github/workflows/firmware-version.yml
     with:
       source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
-      publish: ${{ vars.HOUZZKIT_DIRECTORY_RELEASE_APPROVED == 'true' && (github.event_name != 'workflow_dispatch' || inputs.publish) }}
+      publish: ${{ github.event_name != 'workflow_dispatch' || inputs.publish }}
       validation_sequence: ${{ inputs.validation_sequence || 0 }}
       flavor: armbian
 

@@ -24,10 +24,11 @@ jobs:
   release:
     # Fork builds keep their downloadable Actions artifact and use a read-only token.
     if: >-
-      vars.HOUZZKIT_DIRECTORY_RELEASE_APPROVED == 'true' &&
-      (github.event_name != 'pull_request' ||
-       (github.event.pull_request.head.repo.full_name == github.repository &&
-        github.actor != 'dependabot[bot]'))
+      (github.ref == 'refs/heads/main' &&
+       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       github.actor != 'dependabot[bot]')
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     permissions:

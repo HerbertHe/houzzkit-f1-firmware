@@ -14,7 +14,7 @@ Ubuntu 和 Armbian 的首发固件都采用 `rockchip-gpt-directory-ota-v2`。�
 
 网页上传、直连 DHCP 与同版本重装的后续设计见 [F1 网页 Recovery 适配方案](recovery-web.md)。
 
-## 构建和放行
+## 验收构建与正式发布
 
 1. 在 `main` 手动运行两种固件的工作流，保留 `publish=false`。同一天用 `validation_sequence=0` 生成 USB 基线，用 `validation_sequence=1` 生成更高版本。两次构建均从 Actions 下载产物。
 2. 用基线产物中的 USB 镜像刷入 F1，完成首启。将更高版本产物内含 `manifest.json` 与全部 OTA 分卷的目录复制到 F1 的受保护目录。用管理员终端执行以下命令。版本参数应与清单的 `version` 一致。
@@ -25,9 +25,9 @@ Ubuntu 和 Armbian 的首发固件都采用 `rockchip-gpt-directory-ota-v2`。�
    ```
 
    将 `OTA_VERSION` 设置为候选清单中的版本号。暂存命令复用正式 OTA 的容量、兼容性和校验逻辑。验收同时需要确认正常启动与故障回滚。发布后，工作台从正式 Release 读取 OTA 资产。
-3. 两种成品完成下表的 F1 验收后，将仓库变量 `HOUZZKIT_DIRECTORY_RELEASE_APPROVED` 设置为 `true`。在 `main` 分别手动运行两种固件工作流并选择 `publish`，或通过后续的 `main` 推送触发正式发布。手动验收的编号不占用正式发布序号。
+3. 推送到 `main` 后，两种固件在各自工作流构建成功时自动发布。也可以在 `main` 手动运行工作流并选择 `publish`。手动验收的编号不占用正式发布序号。
 
-## 放行检查
+## 实机验收
 
 | 场景 | 需要确认的结果 |
 |---|---|

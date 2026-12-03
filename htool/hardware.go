@@ -27,6 +27,7 @@ type coordinatorStatus struct {
 }
 
 type hardwareReply struct {
+	Live        *hardwareSnapshot  `json:"live,omitempty"`
 	Coordinator *coordinatorStatus `json:"coordinator,omitempty"`
 	Serial      *serialReply       `json:"serial,omitempty"`
 	Reports     []bootReport       `json:"reports,omitempty"`
@@ -36,6 +37,7 @@ type hardwareReply struct {
 }
 
 type hardwareManager struct {
+	sampler        hardwareSampler
 	reportMu       sync.Mutex
 	serialMu       sync.Mutex
 	serialSessions map[string]*assistantSession
@@ -129,6 +131,7 @@ func runHardware(listener net.Listener) error {
 	serverErr := make(chan error, 1)
 	go func() { serverErr <- m.serveHardware(listener, uid) }()
 	go m.recordBoot()
+	go monitorStatusLED()
 	startup := waitForCoordinator()
 	fmt.Fprintf(os.Stderr, "initial zigbee coordinator: %s (%s)\n", startup.State, startup.Device)
 	if err := notifyHardwareReady(); err != nil {
@@ -159,6 +162,8 @@ func (m *hardwareManager) serveHardware(listener net.Listener, uid uint32) error
 			case "coordinator":
 				status := inspectCoordinator(coordinatorDevice, coordinatorAlias)
 				reply = hardwareReply{Coordinator: &status}
+			case "live":
+				reply = hardwareReply{Live: m.sampler.sample()}
 			case "reports":
 				reply = m.reports()
 			case "serial-close":

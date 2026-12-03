@@ -50,7 +50,9 @@ UNITS = {
     "/usr/lib/systemd/system/htool-firmware-check.socket": (
         "SocketUser=htool", "SocketMode=0600",
     ),
-    "/usr/lib/systemd/system/htoold.service": ("User=htool", "ProtectSystem=strict"),
+    "/usr/lib/systemd/system/htoold.service": ("User=htool", "ProtectSystem=strict", "RuntimeDirectory=htool-web"),
+    "/usr/lib/systemd/system.conf.d/60-houzzkit-watchdog.conf": ("[Manager]", "RuntimeWatchdogSec=20s"),
+    "/usr/lib/systemd/system/htool-hardware.service": ("RestrictAddressFamilies=AF_UNIX AF_NETLINK",),
     "/usr/lib/systemd/system/htool-account.service": ("ReadWritePaths=/etc /home",),
     "/usr/lib/systemd/system/htool-account.socket": ("SocketUser=htool", "SocketMode=0600"),
     "/usr/lib/systemd/system/htool-hardware.socket": ("SocketUser=htool", "SocketMode=0600"),

@@ -115,7 +115,7 @@ func backupCLI(args []string) error {
 		if err := m.save(job); err != nil {
 			return err
 		}
-		job.Paths, err = restoreArchive(ctx, m.dir, id, file, plan, selected, overwrite)
+		job.Paths, err = restoreArchive(ctx, m.dir, id, file, plan, selected, overwrite, nil)
 		if err != nil {
 			if job.Paths != nil {
 				job.State, job.Detail = "committed-warning", "数据已写入，启动或收尾失败："+scrubLog(err.Error())

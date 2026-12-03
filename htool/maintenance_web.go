@@ -29,6 +29,8 @@ var maintenanceRoutes = map[string]maintenanceRoute{
 	"/api/v1/storage/reset-preview":    {method: "GET"},
 	"/api/v1/storage/reset":            {method: "POST", password: true},
 	"/api/v1/storage/inventory":        {method: "GET"},
+	"/api/v1/containers":               {method: "GET"},
+	"/api/v1/containers/logs":          {method: "GET"},
 	"/api/v1/storage/tasks":            {method: "GET"},
 	"/api/v1/storage/export":           {method: "POST", password: true},
 	"/api/v1/storage/download":         {method: "GET", transfer: true},

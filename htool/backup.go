@@ -116,8 +116,12 @@ func backupAccounts() ([]backupAccount, error) {
 	return accounts, nil
 }
 
+func dockerCommand(ctx context.Context, arguments ...string) *exec.Cmd {
+	return exec.CommandContext(ctx, "/usr/bin/docker", append([]string{"-H", "unix:///run/docker.sock"}, arguments...)...)
+}
+
 func docker(ctx context.Context, arguments ...string) ([]byte, error) {
-	return exec.CommandContext(ctx, "/usr/bin/docker", append([]string{"-H", "unix:///run/docker.sock"}, arguments...)...).Output()
+	return dockerCommand(ctx, arguments...).Output()
 }
 
 func localVolumes(ctx context.Context) ([]dockerVolume, error) {

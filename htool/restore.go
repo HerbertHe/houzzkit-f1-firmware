@@ -421,7 +421,7 @@ type stageTarget struct {
 	dirs   []stageDirectory
 }
 
-func restoreArchive(ctx context.Context, stateDir, id string, file *os.File, plan restorePlan, selected map[string]bool, overwrite bool) (paths map[string]string, resultErr error) {
+func restoreArchive(ctx context.Context, stateDir, id string, file *os.File, plan restorePlan, selected map[string]bool, overwrite bool, progress func(string)) (paths map[string]string, resultErr error) {
 	if !opaqueID.MatchString(id) || len(selected) == 0 {
 		return nil, errors.New("请选择需要还原的条目")
 	}
@@ -451,6 +451,9 @@ func restoreArchive(ctx context.Context, stateDir, id string, file *os.File, pla
 		if err := recoverTransaction(txPath); err != nil {
 			resultErr = errors.Join(resultErr, fmt.Errorf("restore recovery: %w", err))
 			return
+		}
+		if paths != nil && progress != nil {
+			progress("正在恢复应用服务。")
 		}
 		resultErr = errors.Join(resultErr, resume())
 	}()
@@ -553,6 +556,9 @@ func restoreArchive(ctx context.Context, stateDir, id string, file *os.File, pla
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
+	if progress != nil {
+		progress("正在解包并核验暂存文件。")
+	}
 	_, err = portable.Read(file, func(item portable.Item, name string, h *tar.Header, data io.Reader) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -628,6 +634,9 @@ func restoreArchive(ctx context.Context, stateDir, id string, file *os.File, pla
 			}
 		}
 	}
+	if progress != nil {
+		progress("正在暂停受影响的应用。")
+	}
 	resume, err = pauseApplications(ctx, stateDir, selectedSources)
 	if err != nil {
 		return nil, err
@@ -643,6 +652,9 @@ func restoreArchive(ctx context.Context, stateDir, id string, file *os.File, pla
 		if err := maintenancePathMount(change.Stage, mounts); err != nil {
 			return nil, err
 		}
+	}
+	if progress != nil {
+		progress("正在切换已核验的数据目录。")
 	}
 	paths = make(map[string]string)
 	for i, c := range tx.Changes {

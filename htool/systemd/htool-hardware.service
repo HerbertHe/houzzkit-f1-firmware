@@ -9,6 +9,7 @@ NotifyAccess=main
 TimeoutStartSec=15s
 Sockets=htool-hardware.socket
 ExecStart=/usr/local/bin/htoold hardware
+ExecStopPost=-/bin/sh -c 'test ! -e /sys/class/leds/houzzkit::status/brightness || echo 0 > /sys/class/leds/houzzkit::status/brightness'
 StateDirectory=htoold-hardware
 StateDirectoryMode=0700
 UMask=0077
@@ -16,10 +17,10 @@ Restart=on-failure
 RestartSec=3s
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=/dev
+ReadWritePaths=/dev -/sys/class/leds/houzzkit::status
 NoNewPrivileges=yes
 PrivateTmp=yes
-RestrictAddressFamilies=AF_UNIX
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
 
 [Install]
 WantedBy=multi-user.target

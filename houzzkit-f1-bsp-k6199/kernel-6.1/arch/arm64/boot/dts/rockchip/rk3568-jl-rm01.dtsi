@@ -19,6 +19,16 @@
 #include "rk3568-linux.dtsi"
 
 / {
+	workbench-leds {
+		compatible = "gpio-leds";
+
+		led-status {
+			label = "houzzkit::status";
+			gpios = <&gpio0 RK_PC2 GPIO_ACTIVE_HIGH>;
+			default-state = "off";
+		};
+	};
+
     adc_keys: adc-keys {
 		compatible = "adc-keys";
 		io-channels = <&saradc 0>;

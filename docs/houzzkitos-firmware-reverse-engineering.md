@@ -2,7 +2,7 @@
 
 检查对象是本地 HOUZZKitOS 2.0.0 分卷整包 `houzzkitos_firmware_FULL_2.0.0_78b3d56e`，另用 2024.1.1 和 2024.1.2 对照。证据来自指定的 boot 和 rootfs 文件、Go 可执行文件、打包网页以及公开原理图。未在设备上运行原厂固件。
 
-已确认 J22 提供两路 RS232 和一路 RS485。原厂 2.0.0 通过 Home Assistant ZHA 配置 Zigbee，给 ZHA 提交的协调器端口为 `/dev/ttyUSB0`。2.0.0 的板级 DTB 与本项目所用 BSP 源码生成的 DTB 逐字节一致。
+已确认 J22 提供两路 RS232 和一路 RS485。原厂 2.0.0 通过 Home Assistant ZHA 配置 Zigbee，给 ZHA 提交的协调器端口为 `/dev/ttyUSB0`。2.0.0 的板级 DTB 与本项目接入状态灯前的 BSP 输出逐字节一致。
 
 ## J22 串口与其他 UART
 
@@ -42,9 +42,9 @@ UART2 用于调试控制台，原版设备树将其交给 Rockchip FIQ 调试器
 
 ## 可借鉴的工作台实时诊断
 
-原厂后台 `gorunc.OSinit` 调用 CPU、网络和设备采集。CPU 采集读取使用率、温度和内存信息，网络采集读取网口数据，设备采集读取磁盘用量。各模块编码 JSON 后交给后台 WebSocket 发送路径。当前 workbench 概要只返回主机名和固件版本，启动报告则记录开机时的硬件状态。
+原厂后台 `gorunc.OSinit` 调用 CPU、网络和设备采集。CPU 采集读取使用率、温度和内存信息，网络采集读取网口数据，设备采集读取磁盘用量。各模块编码 JSON 后交给后台 WebSocket 发送路径。原先的 workbench 概要只返回主机名和固件版本；实时状态现已加入硬件状态页。
 
-可以在「硬件状态」加入 CPU 使用率与温度、可用内存、eMMC/NVMe 容量与挂载情况，以及两路网口各自的链路、协商速率和 IP。优先复用已有采集与鉴权，只在页面可见时采样。缺失传感器、网线未接和磁盘未安装分别显示。验收时比较系统读数，确认拔插网线后的状态能更新。 [当前设备概要](../htool/session.go) · [当前启动报告](../htool/hardware_reports.go)
+htool 已通过同源 WebSocket 接入实时状态。历史启动报告可以对照开机与当前的变化。 [运行状态与验收](workbench-live-status.md)
 
 ## SSD 管理采用整盘和分区两级状态
 
@@ -56,11 +56,11 @@ SSD 管理可沿用分层思路。先展示整盘是否存在、分区及文件�
 
 原厂 `houzzkitd` 的 `GetAppRunLog` 通过 Docker `ContainerLogs` 读取容器日志，安装与取消流程会发出任务通知。工作台已有维护任务、受管日志和 1Panel 入口。可以先为 Docker、containerd 和 htoold 展示只读状态，并在故障时打开已有日志页的对应来源。容器安装和管理继续交给 1Panel。
 
-原厂 `watchdog.py` 将工作台心跳用于状态 LED，同时独立喂 `/dev/watchdog`。本项目已有 systemd 服务重启和 OTA 构建的 `RuntimeWatchdogSec=20s`。状态灯只有在确认对应 GPIO、极性和板卡版本后才适合补充。 [当前日志采集](../htool/maintenance_logs.go) · [OTA 看门狗配置](../.github/scripts/build-firmware.sh)
+原厂 `watchdog.py` 将工作台心跳用于状态 LED，同时独立喂 `/dev/watchdog`。本项目已有 systemd 服务重启和通用固件的 `RuntimeWatchdogSec=20s`。htool 参照原厂 GPIO18 的高电平点灯行为，增加 GPIO0_C2 的板级 LED 定义，仍需实机核对灯与极性。 [当前日志采集](../htool/maintenance_logs.go) · [硬件看门狗配置](../htool/systemd/60-houzzkit-watchdog.conf)
 
 ## 板级配置和网口调优
 
-从仓库 `rk3568-jl-rm01.dts` 单独生成的 DTB 与原厂 2.0.0 boot 中的 DTB 逐字节一致。两者的 SHA-256 均为 `064af72f7c2ccd24c6af168b455c6cb8e6d986db981656181f9fbd529456ee4e`。Ubuntu 和 Armbian 使用同一 BSP 板级目标，网口时序、PCIe/NVMe、UART 和其他板级配置已经沿用。该比对覆盖 DTB，整套用户态配置和实机驱动加载仍需各自核对。 [板级设备树](../houzzkit-f1-bsp-k6199/kernel-6.1/arch/arm64/boot/dts/rockchip/rk3568-jl-rm01.dts)
+接入新状态灯定义前，从仓库 `rk3568-jl-rm01.dts` 单独生成的 DTB 与原厂 2.0.0 boot 中的 DTB 逐字节一致。两者的 SHA-256 均为 `064af72f7c2ccd24c6af168b455c6cb8e6d986db981656181f9fbd529456ee4e`。Ubuntu 和 Armbian 使用同一 BSP 板级目标，网口时序、PCIe/NVMe、UART 和其他板级配置已经沿用。该比对覆盖 DTB，整套用户态配置和实机驱动加载仍需各自核对。 [板级设备树](../houzzkit-f1-bsp-k6199/kernel-6.1/arch/arm64/boot/dts/rockchip/rk3568-jl-rm01.dts)
 
 原厂启用了 `setup-eth-smp.service`。其中的 `setup-net-smp.sh` 只挑选驱动名为 `r8125` 的网卡，为 IRQ 和 RPS 设置 CPU 分配。若实机确实使用该驱动，且双口并发出现软中断集中或吞吐下降，再以实际网卡和 IRQ 名称验证效果。原厂还带有 `rtl8822c.conf` 驱动黑名单。需要确认实际加载驱动与冲突现象后再评估。两项均作为故障排查依据。
 

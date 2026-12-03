@@ -263,6 +263,8 @@ func (m *maintenance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		maintenanceJSON(w, manifest)
+	case "/api/v1/containers", "/api/v1/containers/logs":
+		m.containers(w, r)
 	case "/api/v1/storage/tasks":
 		jobs, err := m.jobs()
 		if err != nil {
@@ -417,7 +419,7 @@ func (m *maintenance) download(w http.ResponseWriter, r *http.Request, kind, own
 			maintenanceError(w, err)
 			return
 		}
-		job = maintenanceJob{ID: id, Kind: "backup", State: "transferring"}
+		job = maintenanceJob{ID: id, Kind: "backup", State: "transferring", Detail: "正在生成并下载归档。"}
 		if err := m.save(job); err != nil {
 			maintenanceError(w, err)
 			return
@@ -486,7 +488,7 @@ func (m *maintenance) upload(w http.ResponseWriter, r *http.Request) {
 		maintenanceError(w, err)
 		return
 	}
-	job := maintenanceJob{ID: id, Kind: "upload", State: "transferring"}
+	job := maintenanceJob{ID: id, Kind: "upload", State: "transferring", Detail: "正在接收归档。"}
 	if err := m.save(job); err != nil {
 		maintenanceError(w, err)
 		return
@@ -515,6 +517,10 @@ func (m *maintenance) upload(w http.ResponseWriter, r *http.Request) {
 		fail(err)
 		return
 	}
+	job.State, job.Detail = "running", "正在核验上传归档。"
+	if err := m.save(job); err != nil {
+		log.Printf("save upload progress: %v", err)
+	}
 	report, err := portable.Read(f, nil)
 	if err != nil {
 		fail(err)
@@ -533,7 +539,7 @@ func (m *maintenance) upload(w http.ResponseWriter, r *http.Request) {
 		fail(err)
 		return
 	}
-	job.State = "ready"
+	job.State, job.Detail = "ready", "归档已核验，可以预览。"
 	if err := m.save(job); err != nil {
 		fail(err)
 		return
@@ -591,11 +597,11 @@ func (m *maintenance) startRestore(w http.ResponseWriter, r *http.Request, owner
 		maintenanceError(w, err)
 		return
 	}
-	go func() {
+	go func(job maintenanceJob) {
 		defer unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 		defer cancel()
-		job.State = "running"
+		job.State, job.Detail = "running", "正在核验归档与还原目标。"
 		_ = m.save(job)
 		_, f, report, err := m.openUpload(request.ID)
 		if err == nil {
@@ -608,7 +614,12 @@ func (m *maintenance) startRestore(w http.ResponseWriter, r *http.Request, owner
 			if plan.revision() != grant.revision {
 				err = errors.New("还原目标已变化，请重新预览确认")
 			} else {
-				job.Paths, err = restoreArchive(ctx, m.dir, job.ID, f, plan, selected, request.Overwrite)
+				job.Paths, err = restoreArchive(ctx, m.dir, job.ID, f, plan, selected, request.Overwrite, func(detail string) {
+					job.Detail = detail
+					if err := m.save(job); err != nil {
+						log.Printf("save restore progress: %v", err)
+					}
+				})
 			}
 		}
 		if err != nil {
@@ -622,7 +633,7 @@ func (m *maintenance) startRestore(w http.ResponseWriter, r *http.Request, owner
 		}
 		_ = m.save(job)
 		m.logs.add("managed", "info", job.ID, job.Detail)
-	}()
+	}(job)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(job)

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -48,8 +47,7 @@ func (h webHandler) serialHTTP(w http.ResponseWriter, r *http.Request, host stri
 	}
 
 	sameOrigin := func(r *http.Request) bool {
-		origin, https := strings.CutPrefix(r.Header.Get("Origin"), "https://")
-		return https && requestHost(r, origin) == host
+		return sameWebSocketOrigin(r, host)
 	}
 	if !sameOrigin(r) {
 		writeResult(w, result{Code: http.StatusForbidden, Error: "无法确认请求来源。"})

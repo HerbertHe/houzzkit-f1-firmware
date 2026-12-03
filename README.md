@@ -156,6 +156,8 @@ Ubuntu 和 Armbian 均预装 Docker 和 Compose v2，1Panel 由用户自行安�
 
 两套固件的 Docker 防火墙工具使用 `iptables-nft` 和 `ip6tables-nft`。containerd 优先使用管理员已配置的数据路径。默认数据路径位于 OverlayFS 时，启动脚本会使用独立挂载且可写的 ext4 `/userdata/containerd`。挂载不符合要求时，containerd 会报错并暂停启动。Docker 的 `data-root` 仍由 Docker 自身配置。 [1Panel 安装前的 Docker 验证](docs/docker-hardware-passthrough.md#安装-1panel-前验证-docker)
 
+「硬件状态」通过 WebSocket 更新 CPU 使用率、SoC 温度、内存、磁盘和物理网口。「数据与存储」推送维护任务状态及还原阶段；「容器状态」显示 Docker 运行状态并按需读取最近 200 行日志。Force1 状态灯跟随 htoold 应用心跳，硬件看门狗由 systemd 独立管理。 [运行状态与验收](docs/workbench-live-status.md)
+
 工作台的「串口助手」支持 J22 上的两路 RS232 和一路 RS485，通过 WebSocket 实时收发文本与 HEX，显示毫秒时间戳及独立的 TX/RX 字节数。 [引脚、Zigbee 接口和使用方法](docs/serial-assistant.md)
 
 使用 1Panel v2 官方方式安装后，刷新 htool 工作台即可看到 **1Panel** 菜单。点击右侧外链图标，在新标签打开 1Panel 的安全登录页。链接沿用当前 htool 页面使用的协议和主机名或 IP，仅替换为 1Panel 配置的端口和安全入口路径。htool 默认使用 HTTPS，因此 1Panel 也需要在对应端口提供 HTTPS，并接受当前访问设备的主机名或 IP。未安装 1Panel 时，工作台隐藏菜单。

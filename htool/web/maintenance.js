@@ -507,76 +507,77 @@
       }, 5000);
     });
 
-    async function refreshTasks() {
+    function renderTasks(tasks) {
       const list = byId("storage-tasks");
-      try {
-        const tasks = await request("/api/v1/storage/tasks");
-        list.replaceChildren();
-        const states = {ready:"可预览", queued:"等待", running:"正在执行", transferring:"正在传输", complete:"完成", "committed-warning":"数据已写入，服务待检查", "backup-warning":"归档已导出，服务待检查", discarded:"已清理", partial:"部分完成", failed:"失败", interrupted:"中断"};
-        const types = {backup:"备份", upload:"归档上传", restore:"还原"};
-        for (const task of tasks) {
-          const row = textEntry(list, (types[task.kind] || task.kind) + " · " + (states[task.state] || task.state) +
-            " · " + task.id + (task.detail ? " · " + task.detail : ""));
-          if (task.kind === "upload" && task.state === "ready") {
-            const button = document.createElement("button");
-            button.type = "button";
-            button.textContent = "预览归档";
-            button.addEventListener("click", () => showPlan(task.id).catch((error) => { status.textContent = error.message; }));
-            const remove = document.createElement("button");
-            remove.type = "button";
-            remove.textContent = "删除暂存归档";
-            remove.addEventListener("click", async () => {
-              try {
-                const secret = await authorize("删除设备上的暂存归档。电脑上的备份会保留。");
-                if (!secret) return;
-                await request("/api/v1/storage/discard?id=" + encodeURIComponent(task.id),
-                  {method:"POST", headers:{"X-Htool-Password": encodeURIComponent(secret)}});
-                if (uploaded === task.id) {
-                  uploaded = "";
-                  byId("restore-start").disabled = true;
-                  byId("restore-items").replaceChildren();
-                }
-                await refreshTasks();
-              } catch (error) { status.textContent = error.message; }
-            });
-            row.append(" ", button, " ", remove);
-          }
-          if (task.kind === "restore" && ["complete", "committed-warning"].includes(task.state) &&
-              Object.values(task.paths || {}).some((path) => path.split("/").at(-1).startsWith(".htool-old-" + task.id + "-"))) {
-            const clean = document.createElement("button");
-            clean.type = "button";
-            clean.textContent = "清理还原旧副本";
-            clean.addEventListener("click", async () => {
-              try {
-                const id = encodeURIComponent(task.id);
-                const plan = await request("/api/v1/storage/cleanup-preview?id=" + id);
-                const paths = plan.copies.map((copy) => copy.path);
-                const note = paths.length ? "将永久清理以下旧副本，请先核验当前数据：" + paths.join("、") : "旧副本已不在设备上。确认移除任务中的旧副本记录。";
-                const secret = await authorize(note);
-                if (!secret) return;
-                const result = await request("/api/v1/storage/cleanup?id=" + id + "&key=" + encodeURIComponent(plan.confirmation),
-                  {method:"POST", headers:{"X-Htool-Password": encodeURIComponent(secret)}});
-                status.textContent = "已清理 " + result.removed + " 个还原旧副本。";
-                await refreshTasks();
-              } catch (error) { status.textContent = error.message; }
-            });
-            row.append(" ", clean);
-          }
-          for (const value of Object.values(task.paths || {})) {
-            const code = document.createElement("code");
-            code.textContent = value;
-            row.append(document.createElement("br"), code);
-          }
+      list.replaceChildren();
+      const states = {ready:"可预览", queued:"等待", running:"正在执行", transferring:"正在传输", complete:"完成", "committed-warning":"数据已写入，服务待检查", "backup-warning":"归档已导出，服务待检查", discarded:"已清理", partial:"部分完成", failed:"失败", interrupted:"中断"};
+      const types = {backup:"备份", upload:"归档上传", restore:"还原"};
+      for (const task of tasks) {
+        const row = textEntry(list, (types[task.kind] || task.kind) + " · " + (states[task.state] || task.state) +
+          " · " + task.id + (task.detail ? " · " + task.detail : ""));
+        if (task.kind === "upload" && task.state === "ready") {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = "预览归档";
+          button.addEventListener("click", () => showPlan(task.id).catch((error) => { status.textContent = error.message; }));
+          const remove = document.createElement("button");
+          remove.type = "button";
+          remove.textContent = "删除暂存归档";
+          remove.addEventListener("click", async () => {
+            try {
+              const secret = await authorize("删除设备上的暂存归档。电脑上的备份会保留。");
+              if (!secret) return;
+              await request("/api/v1/storage/discard?id=" + encodeURIComponent(task.id),
+                {method:"POST", headers:{"X-Htool-Password": encodeURIComponent(secret)}});
+              if (uploaded === task.id) {
+                uploaded = "";
+                byId("restore-start").disabled = true;
+                byId("restore-items").replaceChildren();
+              }
+              await refreshTasks();
+            } catch (error) { status.textContent = error.message; }
+          });
+          row.append(" ", button, " ", remove);
         }
-        if (!tasks.length) textEntry(list, "暂无维护任务。");
+        if (task.kind === "restore" && ["complete", "committed-warning"].includes(task.state) &&
+            Object.values(task.paths || {}).some((path) => path.split("/").at(-1).startsWith(".htool-old-" + task.id + "-"))) {
+          const clean = document.createElement("button");
+          clean.type = "button";
+          clean.textContent = "清理还原旧副本";
+          clean.addEventListener("click", async () => {
+            try {
+              const id = encodeURIComponent(task.id);
+              const plan = await request("/api/v1/storage/cleanup-preview?id=" + id);
+              const paths = plan.copies.map((copy) => copy.path);
+              const note = paths.length ? "将永久清理以下旧副本，请先核验当前数据：" + paths.join("、") : "旧副本已不在设备上。确认移除任务中的旧副本记录。";
+              const secret = await authorize(note);
+              if (!secret) return;
+              const result = await request("/api/v1/storage/cleanup?id=" + id + "&key=" + encodeURIComponent(plan.confirmation),
+                {method:"POST", headers:{"X-Htool-Password": encodeURIComponent(secret)}});
+              status.textContent = "已清理 " + result.removed + " 个还原旧副本。";
+              await refreshTasks();
+            } catch (error) { status.textContent = error.message; }
+          });
+          row.append(" ", clean);
+        }
+        for (const value of Object.values(task.paths || {})) {
+          const code = document.createElement("code");
+          code.textContent = value;
+          row.append(document.createElement("br"), code);
+        }
+      }
+      if (!tasks.length) textEntry(list, "暂无维护任务。");
+    }
+
+    async function refreshTasks() {
+      try {
+        renderTasks(await request("/api/v1/storage/tasks"));
       } catch {
-        list.replaceChildren();
-        textEntry(list, "任务状态暂时无法读取。");
+        byId("storage-task-status").textContent = "任务状态暂时无法读取。";
       }
     }
 
-    refreshTasks();
-    window.setInterval(refreshTasks, 5000);
+    subscribeWorkspace("tasks", renderTasks, (error) => { byId("storage-task-status").textContent = error; });
   }
 
   if (here === "/logs") {

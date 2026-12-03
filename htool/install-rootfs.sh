@@ -27,6 +27,8 @@ install -D -m 0755 "$binary" "$rootfs/usr/local/bin/htoold"
 install -D -m 0644 "$project/GORILLA-WEBSOCKET-LICENSE" "$rootfs/usr/share/doc/htoold/GORILLA-WEBSOCKET-LICENSE"
 install -D -m 0750 "$pam_helper" "$rootfs/usr/local/libexec/htoold-pam"
 install -D -m 0644 "$project/pam/htoold" "$rootfs/etc/pam.d/htoold"
+install -D -m 0644 "$project/systemd/60-houzzkit-watchdog.conf" \
+  "$rootfs/usr/lib/systemd/system.conf.d/60-houzzkit-watchdog.conf"
 install -D -m 0644 "$project/systemd/htool.sysusers.conf" "$rootfs/usr/lib/sysusers.d/htool.conf"
 install -d -m 0700 "$rootfs/etc/htool"
 install -d -m 0755 "$rootfs/etc/systemd/system/ssh.service.d"

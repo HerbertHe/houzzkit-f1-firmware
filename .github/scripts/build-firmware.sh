@@ -345,9 +345,7 @@ PY_NETWORK_DEFAULTS
     "$RUNNER_TEMP/htool-ota-arm64" "$RUNNER_TEMP/htoold-arm64" "$HOUZZKIT_OTA_LAYOUT"
   sudo mknod -m 0600 "$recovery_tree/dev/console" c 5 1
   (cd "$recovery_tree" && sudo find . -print0 | sudo cpio --null -o -H newc --owner 0:0 | gzip -n) > "$HOUZZKIT_OTA_RECOVERY_RAMDISK"
-  sudo install -d -m 0755 "$rootfs_tree/etc/houzzkit-ota" "$rootfs_tree/etc/systemd/system.conf.d"
-  printf '[Manager]\nRuntimeWatchdogSec=20s\n' |
-    sudo tee "$rootfs_tree/etc/systemd/system.conf.d/60-houzzkit-ota-watchdog.conf" >/dev/null
+  sudo install -d -m 0755 "$rootfs_tree/etc/houzzkit-ota"
   sudo systemctl --root="$rootfs_tree" disable ssh.socket
   sudo systemctl --root="$rootfs_tree" enable ssh.service htool-ota-confirm.timer htool-ota-trial-deadline.timer
 fi

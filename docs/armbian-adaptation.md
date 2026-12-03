@@ -1,12 +1,12 @@
 # Houzzkit Force1 Armbian 固件适配方案
 
-状态为实施与验收基线。仓库提供 Ubuntu 和 Armbian 构建入口。Armbian 首版交付必须是通过 F1 实机验证的 Rockchip USB 直刷整包。
+仓库已提供 Armbian Noble 的 Rockchip USB 整包和目录式 OTA 构建入口。下面保留部署与实机验收要求，常规使用见 [README](../README.md) 与 [目录式 OTA](directory-ota.md)。
 
 ## 1. 目标系统
 
 - 设备为 Houzzkit Force1，RK3568、4 GB 内存、板载 32 GB eMMC，支持可选 M.2 NVMe SSD。
 - 首版采用 Armbian Ubuntu 24.04 LTS ARM64 Minimal。eMMC 承载 bootloader、`/boot` 和 ext4 根文件系统 `/`。通过 Rockchip USB 协议直接写入 eMMC。TF 卡和 `armbian-install` 均无需参与刷写。
-- 无 SSD 时系统可独立启动，Docker 可使用 eMMC。启用可选迁移后，Docker 引擎数据、应用持久数据、数据库和容器日志均置于 SSD。
+- 无 SSD 时系统可独立启动，Docker 可使用 eMMC。SSD 初始化和 Docker 数据迁移列入 [后续 SSD 管理计划](ssd-management.md)。
 - 默认运行 `multi-user.target`，保留 HDMI TTY、串口诊断、SSH、双以太网口和 Avahi。`eno1` 使用与 Ubuntu 相同的 DHCP 配置及静态直连地址 `192.168.55.1/24`，其他有线网口使用 DHCP。仅接 `eno1` 时可使用 DHCP 网关和 DNS，两个网口均有默认路由时优先使用其他有线网口。SSH 禁止 root 登录。管理口上的首启页面可通过 `https://houzzkit.local` 或管理口实际 IP 访问。镜像不安装桌面、显示管理器、Xorg 或 Wayland。
 - Home Assistant、Mosquitto 和 Zigbee2MQTT 可由用户通过 Compose v2 部署。Zigbee2MQTT 独占 Zigbee 协调器，Home Assistant 通过 MQTT 接入。1Panel 由用户按需安装，用于辅助管理。
 
@@ -60,7 +60,7 @@
 
 | 模式 | Docker 与应用数据 | SSD 故障行为 |
 | --- | --- | --- |
-| 默认 eMMC | Docker `/var/lib/docker`。应用绑定目录统一放在 `/var/lib/houzzkit/apps`，或使用受 Compose 管理的卷 | SSD 无需存在 |
+| 默认 eMMC | Docker `/userdata/docker`，containerd `/userdata/containerd`。应用可使用受管 `/srv` 或 Compose 命名卷 | SSD 无需存在 |
 | 已启用 SSD | ext4 数据盘按 UUID 挂载到 `/mnt/ssd`。Docker 目录 `/mnt/ssd/docker`，应用目录 `/mnt/ssd/apps`。如使用 containerd image store，持久目录使用 `/mnt/ssd/containerd` | 系统仍可从 eMMC 启动，SSH、TTY 和 Avahi 保持可用，容器暂停 |
 
 `/etc/fstab` 中数据盘记录的目标形态如下。用 `lsblk -f` 或 `blkid` 确认真实 UUID。默认镜像不预填设备专属 UUID。
@@ -85,7 +85,7 @@ Docker `data-root` 只影响引擎自身的数据。使用 containerd image stor
 
 ### ZRAM、日志与服务
 
-- 保留 `armbian-zram-config`，显式配置物理内存约 50% 的逻辑交换容量，目标约 2 GiB，算法 LZ4。设置 `vm.swappiness=10`，禁用 eMMC 和 SSD 的磁盘 swap。用 `zramctl`、`swapon --show`、`sysctl vm.swappiness` 验证真实生效值。
+- 当前镜像由 `houzzkit-zram.service` 配置 2 GiB ZRAM，算法为 LZ4。设置 `vm.swappiness=10`，禁用 eMMC 和 SSD 的磁盘 swap。用 `zramctl`、`swapon --show`、`sysctl vm.swappiness` 验证真实生效值。
 - 根据实机 `MemTotal` 给宿主预留约 800 MiB。三项核心服务的建议硬上限合计 1920 MiB。若以容器部署可选的 1Panel，再预留 256 MiB。烧机期间记录 ZRAM 占用、容器内存、SSH 响应和 OOM 事件。
 - Docker daemon 设置 `log-driver: json-file`、`max-size: "10m"`、`max-file: "3"`。更新日志配置后重新创建需要继承新配置的容器。
 - 用 Compose v2 单独管理核心容器。每个服务设置服务层级的 `mem_limit`，再用 `docker inspect` 核对运行态的内存限制。正式镜像固定经过验证的 ARM64 版本或镜像摘要。 [Armbian 内存配置](https://docs.armbian.com/config/storage/) · [Docker 日志配置](https://docs.docker.com/engine/logging/drivers/json-file/) · [Compose 服务配置](https://docs.docker.com/reference/compose-file/services/)

@@ -12,7 +12,11 @@ Ubuntu 和 Armbian 的首发固件都采用 `rockchip-gpt-directory-ota-v2`。�
 
 扩大 boot 后，Recovery、backup、ota-control 和 rootfs 的起始扇区同步后移 128 MiB。旧 128 MiB boot 布局的设备需要备份数据并通过 USB 整包重新刷入，才能获得新的分区容量。
 
-网页上传、直连 DHCP 与同版本重装的后续设计见 [F1 网页 Recovery 适配方案](recovery-web.md)。
+网页上传、直连 DHCP 和同版本重装的操作见 [F1 网页 Recovery](recovery-web.md)。原始分区写入方案归档于 [固定分区 OTA 历史设计](firmware-update-rollback.md)。
+
+## 工作台操作
+
+使用管理员密码登录，在「固件更新」点「检查更新」。页面按本机发行版、板型和布局匹配正式 Release。发现兼容的 OTA 版本后，检查升级空间，下载或续传，再确认安装并重启。候选系统确认后会释放旧部署占用。确认失败时，设备回到上一版，可重新打开工作台查看结果。
 
 ## 验收构建与正式发布
 

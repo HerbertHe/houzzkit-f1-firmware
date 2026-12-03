@@ -1,6 +1,6 @@
-# HOUZZkit F1 单槽 OTA 与回滚方案
+# HOUZZkit F1 固定分区 OTA 与回滚 · 历史设计
 
-本文记录固定分区 OTA 的历史设计。Ubuntu 和 Armbian 的首发实现采用共享 ext4 目录部署，当前构建、刷机与升级流程见[单 ext4 目录 OTA](directory-ota.md)。
+> 本文保留早期固定分区方案。以下布局、容量与临时备份流程属于历史记录。Ubuntu 和 Armbian 当前采用共享 ext4 目录部署，刷机、在线升级和实机验收请见[单 ext4 目录 OTA](directory-ota.md)，离线上传请见[网页 Recovery](recovery-web.md)。
 
 以本地代码提交 `0a298d89c` 为基线。OTA 采用 **eMMC 单槽 + 独立 Recovery + 临时回滚副本**。设备长期保留一套 `boot + rootfs`。更新期间，新固件和当前系统的回滚副本暂存在 eMMC 的共享数据区。试启动确认成功，或旧系统恢复并确认后，清理本次任务占用的空间。方案无需 SSD，升级和回滚都保留用户数据及凭据。
 

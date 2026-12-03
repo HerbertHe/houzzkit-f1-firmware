@@ -2,7 +2,9 @@
 
 [数据维护与迁移实施方案](data-maintenance-implementation.md)
 
-第二期为 Ubuntu 和 Armbian 的 htoold 工作台增加「SSD 管理」页面。用户在此查看 NVMe SSD、初始化数据盘，并把已经使用的 Docker 数据从 eMMC 迁到 SSD。系统根文件系统和启动链继续位于 eMMC。本期依赖[固件权限专项和 htool 独立备份还原](data-maintenance-tasks.md)验收。迁移前先按 [用户数据维护方案](user-data-maintenance.md) 备份业务数据。
+当前固件已在「硬件状态」读取 NVMe 及挂载信息。以下是第二期 SSD 管理计划，页面、初始化和迁移尚待实现。
+
+第二期为 Ubuntu 和 Armbian 的工作台增加「SSD 管理」页面。用户在此查看 NVMe SSD、初始化数据盘，并把已经使用的 Docker 数据从 eMMC 迁到 SSD。系统根文件系统和启动链继续位于 eMMC。本期依赖[固件权限专项和 htool 独立备份还原](data-maintenance-tasks.md)验收。迁移前先按 [用户数据维护方案](user-data-maintenance.md) 备份业务数据。
 
 ## 页面和状态
 

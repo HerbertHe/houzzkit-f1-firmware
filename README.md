@@ -1,6 +1,6 @@
 # Houzzkit Force1 固件
 
-面向 HOUZZkit Force1（蓝精灵、Rockchip RK3568）的固件仓库。Ubuntu 24.04 和 Armbian Noble 使用同一套 F1 Rockchip BSP 和 USB 整包刷写流程。两种系统都以 eMMC 为启动和根存储，Armbian 方案支持后续将 Docker 数据迁到 NVMe。
+面向 HOUZZkit Force1（蓝精灵、Rockchip RK3568）的固件仓库。Ubuntu 24.04 和 Armbian Noble 使用同一套 F1 Rockchip BSP 和 USB 整包刷写流程。两种系统都从 eMMC 启动，系统部署和用户数据共享 eMMC 上的 ext4。工作台已能读取 NVMe 状态，SSD 初始化和 Docker 迁移仍是后续计划。
 
 - [下载 GitHub Releases](https://github.com/HerbertHe/houzzkit-f1-firmware/releases)
 - [查看 GitHub Actions](https://github.com/HerbertHe/houzzkit-f1-firmware/actions/workflows/firmware.yml)
@@ -8,8 +8,10 @@
 - [固件权限与 htool 数据维护需求任务表](docs/data-maintenance-tasks.md)
 - [第一期用户数据维护方案](docs/user-data-maintenance.md)
 - [htool 备份、还原与日志用法](docs/htool-backup-usage.md)
-- [第二期 SSD 管理方案](docs/ssd-management.md)
-- [在线更新与回滚方案](docs/firmware-update-rollback.md)
+- [目录式 OTA 使用与验收](docs/directory-ota.md)
+- [网页 Recovery](docs/recovery-web.md)
+- [第二期 SSD 管理计划](docs/ssd-management.md)
+- [固定分区 OTA 历史设计](docs/firmware-update-rollback.md)
 - [变更记录](CHANGELOG.md)
 
 | 路径 | 用途 |
@@ -19,18 +21,20 @@
 | [Ubuntu 工作流](.github/workflows/firmware.yml) | 构建 Ubuntu 24.04 固件 |
 | [Armbian 工作流](.github/workflows/firmware-armbian.yml) | 构建 Armbian Noble 固件 |
 | [Armbian 根文件系统适配](houzzkit-f1-rootfs-armbian) | 固定上游版本、配置板级用户态和首次启动 |
-| [可复用构建工作流](.github/workflows/firmware-build.yml) | 准备依赖、编译 BSP 与 Ubuntu rootfs、打包并上传固件 |
+| [可复用构建工作流](.github/workflows/firmware-build.yml) | 准备依赖、编译 BSP、组装所选发行版 rootfs、打包并上传固件 |
 
 ## 下载前先区分镜像
 
 | 文件 | 使用方法 |
 | --- | --- |
 | `houzzkit-firmware-ubuntu-YYYY_MM_DD[_N].img.zst` | 解压为 `.img` 后使用 Windows RKDevTool 或 macOS RKDevTool 图形界面的整包升级功能 |
-| 同名 `.img.zst.part-000`、`.part-001` 等 | 核验每个分卷，按编号合并，再解压 |
-| 单独的 `rootfs.img`、`boot.img`、`recovery.img` | BSP 分区镜像，仅用于有对应分区写入说明的维护流程 |
 | `houzzkit-firmware-armbian-YYYY_MM_DD[_N].img.zst` | 解压为 `.img` 后，使用相同的 USB OTG 整包流程直刷 eMMC。 |
+| 同名 `.img.zst.part-000`、`.part-001` 等 | 核验每个分卷，按编号合并，再解压 |
+| `manifest.json` 和 `firmware-ota.tar.zst` 或同名前缀的全部分卷 | 工作台在线升级自动获取。离线网页 Recovery 可同时选择清单和全部文件 |
+| 同版本 `.recovery.tar`（若 Release 提供） | 在网页 Recovery 单文件上传 |
+| 单独的 `rootfs.img`、`boot.img`、`recovery.img` | BSP 分区镜像，仅用于有对应分区写入说明的维护流程 |
 
-两种固件的 Release 解压后得到的是 **Rockchip 整包**。不要用 `dd`、磁盘镜像写入器或 `rkdeveloptool wl 0` 将这个文件写入 eMMC。
+两种固件的 USB 刷机镜像解压后得到 **Rockchip 整包**。不要用 `dd`、磁盘镜像写入器或 `rkdeveloptool wl 0` 将这个文件写入 eMMC。
 
 ## 刷机前准备
 
@@ -144,19 +148,24 @@ Ubuntu 和 Armbian 共用随系统常驻的 [htoold](htool) 工作台和首启�
 
 HTTP 80 会跳转到 HTTPS 443，密码仅通过 HTTPS 提交。网页服务监听各网口，首启无配对码，首个成功提交创建账号。设置完成前，请只连接可信网络。注册完成后会锁定，重启后继续保持。两种固件均禁止 `root` 直接通过 SSH 登录。 [首启排查与恢复](docs/htool-first-boot.md)
 
-初始化完成后，SSH 可以使用完成页提供的主机名或 IP。运行 `findmnt -no SOURCE,FSTYPE /` 可核对根分区位于 eMMC。Ubuntu 版本读 `/etc/os-release`；Armbian 的版本与板名读 `/etc/armbian-release`。Armbian 的 NVMe 数据迁移与 Compose 部署见 [适配方案](docs/armbian-adaptation.md)。
+初始化完成后，SSH 可以使用完成页提供的主机名或 IP。目录式 OTA 镜像可用 `findmnt -no SOURCE,FSTYPE --mountpoint /run/houzzkit/sysroot` 核对共享 ext4 的底层 eMMC。Ubuntu 版本读 `/etc/os-release`，Armbian 的版本与板名读 `/etc/armbian-release`。 [Armbian Compose 部署示例](docs/armbian-adaptation.md#应用配置)
 
 ### htoold 工作台
 
-首页 `/` 根据设备状态进入 `/welcome` 或 `/login`。完成初始化后，用系统管理员 root 密码在网页登录。已登录时首页显示硬件状态，侧栏提供启动检查和固件更新入口。硬件状态页显示 Zigbee 固定串口 `/dev/ttyUSB0` 的就绪状态，并提供 Compose 配置。启动检查页保留最近三次完整记录。固件更新页支持检查同发行版正式发布，显示当前固件、版本说明和 USB 刷机包下载入口。工作台包含「数据与存储」和「日志」页面。管理员可以下载和还原可移植备份、二次确认后清理还原旧副本或恢复出厂，以及查询、导出和清理受管日志。
+首页 `/` 根据设备状态进入 `/welcome` 或 `/login`。登录页显示「欢迎回来」，使用系统管理员 root 密码。桌面侧栏常显，手机端通过右上角菜单图标展开导航和「退出登录」。
+
+- 「硬件状态」在一张总览内显示网口、系统资源、存储和 Zigbee。已连接且取得地址的网口会显示 IP。Zigbee 使用固定串口 `/dev/ttyUSB0`，可按需展开设备详情和 Compose 硬件直通。
+- 「启动检查」保留最近三次完整记录。「容器状态」显示 Docker 容器状态，并按需读取最近 200 行日志。
+- 「数据与存储」提供备份、还原、维护任务、清理旧副本及恢复出厂。「日志」提供查询、导出和清理受管记录。 [备份、还原与日志用法](docs/htool-backup-usage.md)
+- 「固件更新」提供「检查更新」「版本详情」及在线更新操作。 [目录式 OTA 使用与验收](docs/directory-ota.md)
 
 Ubuntu 和 Armbian 均预装 Docker 和 Compose v2，1Panel 由用户自行安装。开机时先检查 Zigbee 固定串口，再启动 Docker。串口缺失时，等待结束后 Docker 仍可启动。设备直通、自启和 1Panel 编排方法见 [Docker 硬件直通指南](docs/docker-hardware-passthrough.md)。
 
 固件提供管理员诊断命令 `houzzkit-system-check`。可在 1Panel 安装前后记录实际挂载、剩余空间和 inode、Docker 数据路径、socket 权限及 daemon 配置摘要。软件安装、权限排查和双镜像实机验收见[固件权限专项验收](docs/firmware-permissions.md)。
 
-两套固件的 Docker 防火墙工具使用 `iptables-nft` 和 `ip6tables-nft`。containerd 优先使用管理员已配置的数据路径。默认数据路径位于 OverlayFS 时，启动脚本会使用独立挂载且可写的 ext4 `/userdata/containerd`。挂载不符合要求时，containerd 会报错并暂停启动。Docker 的 `data-root` 仍由 Docker 自身配置。 [1Panel 安装前的 Docker 验证](docs/docker-hardware-passthrough.md#安装-1panel-前验证-docker)
+两套固件使用 `iptables-nft` 和 `ip6tables-nft`。当前目录式 OTA 镜像默认将 Docker 和 containerd 的持久数据分别存放在 `/userdata/docker`、`/userdata/containerd`。部署前可用 `docker info --format "{{.DockerRootDir}}"` 核对实际 Docker 路径。 [1Panel 安装前的 Docker 验证](docs/docker-hardware-passthrough.md#安装-1panel-前验证-docker)
 
-「硬件状态」通过 WebSocket 更新 CPU 使用率、SoC 温度、内存、磁盘和物理网口。「数据与存储」推送维护任务状态及还原阶段；「容器状态」显示 Docker 运行状态并按需读取最近 200 行日志。Force1 状态灯根据本机 HTTPS 工作台是否就绪点亮，硬件看门狗由 systemd 独立管理。两种固件在板载双网口上采用相同的 IRQ 与 RPS 分配。 [运行状态与验收](docs/workbench-live-status.md)
+硬件数据、维护任务和容器状态通过 WebSocket 更新。Force1 状态灯根据本机 HTTPS 工作台是否就绪点亮，硬件看门狗由 systemd 独立管理。两种固件在板载双网口上采用相同的 IRQ 与 RPS 分配。 [运行状态与验收](docs/workbench-live-status.md)
 
 工作台的「串口助手」支持 J22 上的两路 RS232 和一路 RS485，通过 WebSocket 实时收发文本与 HEX，显示毫秒时间戳及独立的 TX/RX 字节数。 [引脚、Zigbee 接口和使用方法](docs/serial-assistant.md)
 
@@ -170,7 +179,7 @@ Ubuntu 和 Armbian 均预装 Docker 和 Compose v2，1Panel 由用户自行安�
 
 ### 固件更新与 OTA
 
-首次安装 OTA 固件时，请按上面的刷机指引，用 USB 刷入对应发行版的整包。**整包刷机会清除设备原有数据。** 刷入首版并完成工作台初始化后，后续版本可在工作台的 **固件更新** 中安装。工作台按本机发行版、板型和磁盘布局检查正式 Release。
+首次安装 OTA 固件时，请按上面的刷机指引，用 USB 刷入对应发行版的整包。**整包刷机会清除设备原有数据。** 刷入首版并完成工作台初始化后，后续版本可在工作台的 **固件更新** 中安装。工作台按本机发行版、板型和磁盘布局检查正式 Release。找到兼容版本后，可依次检查升级空间、下载或续传，再安装并重启。
 
 两种固件均使用同一个 eMMC ext4 文件系统存放系统部署和 `/userdata`。OTA 先检查可用空间和 inode，再下载、校验并解包候选部署。试启动通过管理网络、HTTPS、SSH 和容器运行时检查后才确认。确认后清理旧部署及下载文件，失败时启动上一版并清理候选部署。升级期间工作台显示进度，设备重启后页面自动重连。
 
@@ -178,13 +187,13 @@ Ubuntu 和 Armbian 均预装 Docker 和 Compose v2，1Panel 由用户自行安�
 
 ### 网页 Recovery
 
-断开 USB 刷机线，用设备恢复键进入独立 Recovery。电脑直连管理网口，等待 DHCP 分配地址后打开 `http://192.168.55.1/`。页面可上传同发行版的 `.recovery.tar`，也可同时选择清单与所有 OTA 分卷。支持重装当前版本，保留共享的 `/userdata`。恢复后请按工作台提示重新安装自行安装的程序并沿用原数据路径。支持该入口的 Recovery 随 USB 整包安装。 [网页恢复步骤](docs/recovery-web.md)
+断开 USB 刷机线，用设备恢复键进入独立 Recovery。电脑直连管理网口，等待 DHCP 分配地址后打开 `http://192.168.55.1/`。页面可上传同发行版 Release 提供的 `.recovery.tar`，也可同时选择 `manifest.json` 与全部 `firmware-ota` 文件。支持重装当前版本，保留共享的 `/userdata`。恢复后请按工作台提示重新安装自行安装的程序并沿用原数据路径。支持该入口的 Recovery 随 USB 整包安装。 [网页恢复步骤](docs/recovery-web.md)
 
 ### GitHub Actions
 
 - **Ubuntu** 使用仓库中的 Ubuntu 24.04 ARM64 根文件树。**Armbian** 则由固定版本的官方 Build Framework 生成 Noble ARM64 Minimal 用户态，然后加入 F1 的固件文件、首启配置和相匹配的 BSP 内核模块。
 - 共享构建使用 F1 BSP 生成 boot、Recovery、U-Boot、分区表和 Rockchip `update.img`。两种固件共享包清单、镜像头、压缩校验和发布逻辑。
-- 推送到 `main` 或更新目标为 `main` 的 PR 时，某发行版的 rootfs、构建脚本或专属工作流改动触发对应构建。共享 BSP、htool 和共享工作流改动触发两种构建。只改根 README、`docs/` 或版权文件会跳过，`main` 也可手动触发。
+- 推送到 `main` 或更新目标为 `main` 的 PR 时，某发行版的 rootfs、构建脚本或专属工作流改动触发对应构建。共享 BSP、htool 和共享工作流改动触发两种构建。Armbian 同时依赖 Ubuntu 文件树内复用的固件文件和两份串口 udev 规则。只改根 README、`docs/` 或版权文件会跳过，`main` 也可手动触发。
 - `main` 是正式发布分支。推送触发的成功构建自动发布正式版。在 `main` 手动构建时可选择 `publish` 发布正式版。未选择 `publish` 的手动构建仅上传 Actions 产物。变更记录按提交到 `main` 的北京时间日期归档。同仓库 PR 发布预发行版，Fork PR 可下载 Actions 构建产物。两种固件分别按工作流启动时的北京时间编号，同仓库 PR 和正式版共用当日序号。重跑同一工作流沿用原编号，镜像内的 `/etc/houzzkit-firmware.json` 与 Release 中的版本记录一致。历史版本仍可按原名称下载。以 Armbian 为例，当天第一个是 `houzzkit-firmware-armbian-2026_11_26`，第二个加 `_1`。
 
 - 镜像版本记录包含 GitHub Actions 运行编号、实际打包的 BSP 内核版本、分区布局标识和分区模板的 SHA-256。首发布局标识为 `rockchip-gpt-directory-ota-v2`，模板校验值标识打包使用的分区模板。
@@ -192,7 +201,7 @@ Ubuntu 和 Armbian 均预装 Docker 和 Compose v2，1Panel 由用户自行安�
 
 ## APT 软件源
 
-两种镜像默认使用清华 TUNA 的 Ubuntu Ports 源，Armbian 另使用 TUNA 的 Armbian 仓库。镜像保留发行版软件包签名校验。F1 的内核、DTB 和 U-Boot 随固件更新，APT 配置阻止通用启动包替换它们，普通系统包仍可更新。
+两种镜像默认使用清华 TUNA 的 Ubuntu Ports 源，Armbian 另使用 TUNA 的 Armbian 仓库。Armbian 的 Actions 构建会先探测可用的直连镜像，成品仍写入 TUNA 配置。镜像保留发行版软件包签名校验。F1 的内核、DTB 和 U-Boot 随固件更新，APT 配置阻止通用启动包替换它们，普通系统包仍可更新。
 
 如果需要直接从 Ubuntu 官方接收安全更新，编辑 `/etc/apt/sources.list.d/ubuntu.sources`，只将 `Suites: noble-security` 所在段落的 `URIs` 改为 `https://ports.ubuntu.com/ubuntu-ports/`，再运行 `sudo apt update`。
 

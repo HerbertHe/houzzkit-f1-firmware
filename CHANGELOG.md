@@ -35,7 +35,7 @@
 ## 2026-12-01
 
 - Ubuntu 和 Armbian 首发使用单 ext4 目录式 OTA 布局。首版通过 USB 安装，从首版开始可通过工作台升级后续同发行版固件。系统部署与持久数据共享 eMMC 容量，OTA 完成后清理临时占用。
-- 首发验收构建仅保存在 Actions，正式 Release 需要放行。F1 管理员可用 Actions 产物验证解包、安装、试启动和回滚。
+- 当时的首发验收构建仅上传 Actions 产物，用于验证解包、安装、试启动和回滚。当前自动发布规则见 [README](README.md#github-actions)。
 - OTA 按本机发行版和布局选择版本。下载暂存的初始化支持断电后重新开始，过期清理会处理未完成的初始化目录。
 
 - OTA 拦截未持久化的容器挂载和 Compose 文件，试启动确认后才开放 Docker 和 containerd，Recovery 遇到无法自动处理的错误时转入 USB Loader。

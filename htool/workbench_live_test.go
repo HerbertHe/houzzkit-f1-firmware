@@ -62,11 +62,33 @@ func TestWorkspaceSocketRequiresSessionAndOrigin(t *testing.T) {
 	}
 }
 
-func TestStatusLEDFallsBackWhenApplicationHeartbeatStops(t *testing.T) {
-	now := time.Now()
-	if !webHeartbeatFresh(now, now.Add(-webHeartbeatInterval)) ||
-		webHeartbeatFresh(now, now.Add(-webHeartbeatTimeout-time.Second)) ||
-		webHeartbeatFresh(now, now.Add(time.Second)) {
-		t.Fatal("unexpected LED heartbeat freshness")
+func TestWorkbenchReadinessRequiresSetupOrLogin(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		code     int
+		location string
+		ready    bool
+	}{
+		{"first boot", http.StatusFound, "/welcome", true},
+		{"initialized", http.StatusFound, "/login", true},
+		{"account service unavailable", http.StatusServiceUnavailable, "", false},
+		{"unexpected response", http.StatusOK, "", false},
+		{"external redirect", http.StatusFound, "https://elsewhere.invalid/login", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodHead || r.URL.Path != "/" {
+					t.Errorf("unexpected readiness request: %s %s", r.Method, r.URL.Path)
+				}
+				w.Header().Set("Location", tc.location)
+				w.WriteHeader(tc.code)
+			}))
+			defer server.Close()
+			client := server.Client()
+			client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+			if got := workbenchReady(client, server.URL); got != tc.ready {
+				t.Errorf("workbenchReady = %v, want %v", got, tc.ready)
+			}
+		})
 	}
 }

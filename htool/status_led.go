@@ -1,50 +1,54 @@
 package main
 
 import (
-	"context"
+	"crypto/tls"
 	"errors"
 	"log"
+	"net/http"
 	"os"
-	"strconv"
 	"time"
 )
 
-const webHeartbeatPath = "/run/htool-web/heartbeat"
-const webHeartbeatInterval = 2 * time.Second
-const webHeartbeatTimeout = 6 * time.Second
+const webProbeInterval = 2 * time.Second
+const webReadinessGrace = 6 * time.Second
 const statusLEDBrightness = "/sys/class/leds/houzzkit::status/brightness"
 
-func pulseWebHeartbeat(ctx context.Context) {
-	tick := time.NewTicker(webHeartbeatInterval)
-	defer tick.Stop()
-	reported := false
-	for {
-		data := []byte(strconv.FormatInt(time.Now().UnixNano(), 10))
-		if err := os.WriteFile(webHeartbeatPath, data, 0600); err != nil && !reported {
-			log.Printf("workbench heartbeat: %v", err)
-			reported = true
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		}
+func workbenchReady(client *http.Client, endpoint string) bool {
+	req, err := http.NewRequest(http.MethodHead, endpoint, nil)
+	if err != nil {
+		return false
 	}
-}
-
-func webHeartbeatFresh(now, modified time.Time) bool {
-	age := now.Sub(modified)
-	return age >= 0 && age <= webHeartbeatTimeout
+	response, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer response.Body.Close()
+	location := response.Header.Get("Location")
+	return response.StatusCode == http.StatusFound && (location == "/welcome" || location == "/login")
 }
 
 func monitorStatusLED() {
-	tick := time.NewTicker(time.Second)
+	// The fixed loopback listener uses a device-generated certificate.
+	// Never send credentials or follow redirects from the probe.
+	client := &http.Client{
+		Timeout: time.Second,
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+			TLSClientConfig:   &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12},
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	tick := time.NewTicker(webProbeInterval)
 	defer tick.Stop()
 	last := ""
 	reported := false
+	var readyAt time.Time
 	for {
+		if workbenchReady(client, "https://127.0.0.1/") {
+			readyAt = time.Now()
+		}
 		state := "0"
-		if info, err := os.Stat(webHeartbeatPath); err == nil && webHeartbeatFresh(time.Now(), info.ModTime()) {
+		if time.Since(readyAt) < webReadinessGrace {
 			state = "1"
 		}
 		if state != last {

@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+write_mask() {
+  local mask=$1 node=$2
+  [[ -f "$node" ]] || return 0
+  if ! printf '%s\n' "$mask" > "$node"; then
+    printf 'Could not set %s to %s\n' "$node" "$mask" >&2
+  fi
+}
+
+tune_port() {
+  local port=$1
+  local controller irq_mask rps_mask device irq
+
+  # Use the original four-core policy on the two board GMACs.
+  case "$port" in
+    eno1) controller=fe2a0000.ethernet; irq_mask=2; rps_mask=b ;;
+    eno2) controller=fe010000.ethernet; irq_mask=4; rps_mask=d ;;
+    *) return 0 ;;
+  esac
+  device=$(readlink -f "/sys/class/net/$port/device") || return 0
+  [[ "${device##*/}" == "$controller" ]] || return 0
+
+  # The BSP stmmac driver registers its main IRQ under the interface name.
+  irq=$(awk -v port="$port" '$1 ~ /^[0-9]+:$/ && $NF == port {
+    sub(/:$/, "", $1); print $1; exit
+  }' /proc/interrupts)
+  if [[ -n "$irq" ]]; then
+    write_mask "$irq_mask" "/proc/irq/$irq/smp_affinity"
+  fi
+  write_mask "$rps_mask" "/sys/class/net/$port/queues/rx-0/rps_cpus"
+}
+
+# Subscribe before the initial scan. Link events reapply the masks after a
+# port goes up and the driver requests its IRQ again.
+exec 3< <(/usr/bin/ip -o monitor link)
+tune_port eno1
+tune_port eno2
+while read -r _ port _ <&3; do
+  tune_port "${port%:}"
+done
+# Restart the service if its link event stream ends.
+exit 1

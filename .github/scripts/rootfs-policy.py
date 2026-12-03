@@ -26,7 +26,8 @@ NETWORK_LINKS = (
     "multi-user.target.wants/systemd-networkd.service",
     "sysinit.target.wants/systemd-resolved.service",
 )
-MAINTENANCE_LINKS = {
+REQUIRED_UNIT_LINKS = {
+    "multi-user.target.wants/houzzkit-ethernet-tuning.service": "houzzkit-ethernet-tuning.service",
     "timers.target.wants/htool-ota-prune.timer": "htool-ota-prune.timer",
     "sockets.target.wants/htool-firmware-check.socket": "htool-firmware-check.socket",
     "multi-user.target.wants/htool-factory-reset.service": "htool-factory-reset.service",
@@ -50,9 +51,14 @@ UNITS = {
     "/usr/lib/systemd/system/htool-firmware-check.socket": (
         "SocketUser=htool", "SocketMode=0600",
     ),
-    "/usr/lib/systemd/system/htoold.service": ("User=htool", "ProtectSystem=strict", "RuntimeDirectory=htool-web"),
+    "/usr/lib/systemd/system/htoold.service": ("User=htool", "ProtectSystem=strict", "PrivateNetwork=yes"),
     "/usr/lib/systemd/system.conf.d/60-houzzkit-watchdog.conf": ("[Manager]", "RuntimeWatchdogSec=20s"),
-    "/usr/lib/systemd/system/htool-hardware.service": ("RestrictAddressFamilies=AF_UNIX AF_NETLINK",),
+    "/usr/lib/systemd/system/htool-hardware.service": (
+        "RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET", "IPAddressDeny=any", "IPAddressAllow=localhost",
+    ),
+    "/usr/lib/systemd/system/houzzkit-ethernet-tuning.service": (
+        "Before=systemd-networkd.service", "ExecStart=/usr/local/libexec/houzzkit-ethernet-tuning",
+    ),
     "/usr/lib/systemd/system/htool-account.service": ("ReadWritePaths=/etc /home",),
     "/usr/lib/systemd/system/htool-account.socket": ("SocketUser=htool", "SocketMode=0600"),
     "/usr/lib/systemd/system/htool-hardware.socket": ("SocketUser=htool", "SocketMode=0600"),
@@ -218,6 +224,7 @@ def expected_modes(root):
         "/usr/local/bin/htoold": ((0, 0, 0o755),),
         "/usr/local/bin/htool-ota": ((0, 0, 0o755),),
         "/usr/local/libexec/htoold-pam": ((0, 0, 0o750),),
+        "/usr/local/libexec/houzzkit-ethernet-tuning": ((0, 0, 0o755),),
         "/usr/local/libexec/houzzkit-containerd": ((0, 0, 0o755),),
         "/usr/local/sbin/houzzkit-system-check": ((0, 0, 0o755),),
     }
@@ -309,11 +316,11 @@ def verify(root, flavor, image):
     for link in NETWORK_LINKS:
         if not (root / "etc/systemd/system" / link).is_symlink():
             raise ValueError(f"{link}: expected a link enabling the network service")
-    for link, unit in MAINTENANCE_LINKS.items():
+    for link, unit in REQUIRED_UNIT_LINKS.items():
         path = f"/etc/systemd/system/{link}"
         target = root / path.lstrip("/")
         if not target.is_symlink():
-            raise ValueError(f"{path}: expected an enabled maintenance service link")
+            raise ValueError(f"{path}: expected an enabled service link")
         destination = os.readlink(target)
         normalized = os.path.normpath(os.path.join(os.path.dirname(path), destination))
         expected = root / "usr/lib/systemd/system" / unit
@@ -321,7 +328,7 @@ def verify(root, flavor, image):
             raise ValueError(f"{path}: unexpected service link destination {destination}")
         _, details = image_metadata(image, path)
         if f'Fast link dest: "{destination}"' not in details:
-            raise ValueError(f"{path}: maintenance service link was not preserved in the image")
+            raise ValueError(f"{path}: service link was not preserved in the image")
     for path, permitted in expected_modes(root).items():
         target = root / path.lstrip("/")
         info = target.lstat()

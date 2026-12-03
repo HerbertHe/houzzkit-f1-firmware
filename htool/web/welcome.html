@@ -3,18 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>htoold · 初始化设备</title>
+  <title>初始化设备 · HOUZZkit Force1</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
 <body>
-  <div class="device-page">
-    <header><span class="brand">htoold</span><span class="device">HOUZZkit Force1</span></header>
+  <div class="device-page setup-page">
+    <header><span class="brand">HOUZZkit Force1</span></header>
     <main>
-      <h1>初始化设备</h1>
+      <h1 class="device-title"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#settings"></use></svg>初始化设备</h1>
       <ol class="steps" aria-label="设置进度">
-        <li data-step="1" aria-current="step"><span>1</span>设置系统管理员密码</li>
-        <li data-step="2"><span>2</span>设置用户账号</li>
+        <li data-step="1" aria-current="step">管理员密码</li>
+        <li data-step="2">用户账号</li>
       </ol>
       <p id="message" role="status" aria-live="polite"></p>
       <form id="setup" method="post">
@@ -44,8 +44,8 @@
             <p class="rule" id="password-rule">12–72 个可见 ASCII 字符，且与管理员密码不同。</p>
           </div>
           <footer>
-            <button id="back" type="button">上一步</button>
             <button class="primary" id="finish" type="submit" disabled>完成</button>
+            <button id="back" type="button">上一步</button>
           </footer>
         </section>
       </form>

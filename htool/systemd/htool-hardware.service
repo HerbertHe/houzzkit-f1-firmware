@@ -20,7 +20,9 @@ ProtectHome=yes
 ReadWritePaths=/dev -/sys/class/leds/houzzkit::status
 NoNewPrivileges=yes
 PrivateTmp=yes
-RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
 
 [Install]
 WantedBy=multi-user.target

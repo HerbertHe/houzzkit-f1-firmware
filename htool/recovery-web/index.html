@@ -3,15 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>固件恢复 · htoold</title>
+  <title>固件恢复 · HOUZZkit Force1</title>
   <link rel="stylesheet" href="/style.css">
   <script defer src="/recovery.js"></script>
 </head>
 <body>
-  <div class="device-page auth-page">
-    <header><span class="brand">htoold</span><span class="device">HOUZZkit Force1</span></header>
+  <div class="device-page auth-page recovery-page">
+    <header><span class="brand">HOUZZkit Force1</span></header>
     <main>
-      <h1>固件恢复</h1>
+      <h1 class="device-title"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#rotate-cw"></use></svg>固件恢复</h1>
       <p>选择同发行版的恢复包。重装会保留账号、设备凭据和持久化应用数据。自行安装的程序需在恢复后重新安装，并沿用原数据路径。</p>
       <form id="repair">
         <label for="files">恢复包文件</label>
@@ -20,7 +20,7 @@
         <p id="package" aria-live="polite"></p>
         <progress id="progress" max="100" hidden></progress>
         <p id="status" role="status" aria-live="polite"></p>
-        <footer><button id="install" class="primary button" type="submit"><svg class="icon" aria-hidden="true"><use href="/icons.svg#check"></use></svg>开始恢复</button></footer>
+        <footer><button id="install" class="primary button" type="submit"><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#check"></use></svg>开始恢复</button></footer>
       </form>
     </main>
   </div>

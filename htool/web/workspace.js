@@ -9,6 +9,28 @@ for (const link of document.querySelectorAll("nav a")) {
   if (link.pathname === route) link.setAttribute("aria-current", "page");
 }
 
+const menuToggle = document.querySelector("#menu-toggle");
+const navigation = document.querySelector("#workspace-nav");
+const menuIcon = menuToggle.querySelector("use");
+menuToggle.hidden = false;
+
+function setNavigationOpen(open) {
+  menuToggle.setAttribute("aria-expanded", String(open));
+  menuToggle.setAttribute("aria-label", open ? "收起导航" : "展开导航");
+  menuIcon.setAttribute("href", "/icons.svg#" + (open ? "x" : "menu"));
+}
+
+menuToggle.addEventListener("click", () => {
+  setNavigationOpen(menuToggle.getAttribute("aria-expanded") !== "true");
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || event.defaultPrevented || !menuToggle.offsetWidth ||
+      menuToggle.getAttribute("aria-expanded") !== "true" ||
+      (!navigation.contains(document.activeElement) && document.activeElement !== menuToggle)) return;
+  setNavigationOpen(false);
+  menuToggle.focus();
+});
+
 async function loadDevice() {
   try {
     const response = await fetch("/api/v1/workbench");
@@ -25,17 +47,19 @@ async function loadDevice() {
   }
 }
 
-document.querySelector("#sign-out").addEventListener("click", async (event) => {
-  const button = event.currentTarget;
-  button.disabled = true;
+const signOutButtons = document.querySelectorAll("[data-sign-out]");
+async function signOut() {
+  for (const button of signOutButtons) button.disabled = true;
   try {
     const response = await fetch("/api/v1/logout", {method: "POST"});
     if (!response.ok) throw new Error();
     window.location.replace("/login");
   } catch {
     message.textContent = "退出失败，请重试。";
-    button.disabled = false;
+    for (const button of signOutButtons) button.disabled = false;
   }
-});
+}
+
+for (const button of signOutButtons) button.addEventListener("click", signOut);
 
 loadDevice();

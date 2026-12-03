@@ -46,6 +46,12 @@ sed -i -E '/^[[:space:]]*(host-name|allow-interfaces)[[:space:]]*=/d; /^\[server
 for unit in "$project"/systemd/*.{service,socket}; do
   install -D -m 0644 "$unit" "$rootfs/usr/lib/systemd/system/${unit##*/}"
 done
+install -D -m 0755 "$project/scripts/houzzkit-ethernet-tuning" \
+  "$rootfs/usr/local/libexec/houzzkit-ethernet-tuning"
+# Retire the inherited unit that matches only the PCIe r8125 driver.
+rm -f -- "$rootfs/etc/systemd/system/setup-eth-smp.service" \
+  "$rootfs/etc/systemd/system/multi-user.target.wants/setup-eth-smp.service" \
+  "$rootfs/usr/lib/systemd/system/setup-eth-smp.service"
 install -D -m 0644 "$project/systemd/docker.service.d/10-htool-hardware.conf" \
   "$rootfs/usr/lib/systemd/system/docker.service.d/10-htool-hardware.conf"
 install -D -m 0644 "$project/systemd/docker.socket.d/10-houzzkit-permissions.conf" \
@@ -115,7 +121,7 @@ EOF
   done > "$rootfs/etc/ssh/sshd_config.d/00-houzzkit-host-keys.conf"
   systemctl --root="$rootfs" enable htool-userdata-identity.service
 fi
-systemctl --root="$rootfs" enable avahi-daemon.service htool-account.socket htool-web.socket htool-redirect.socket htool-hardware.socket htool-maintenance.socket htool-maintenance.service htool-firmware-check.socket htool-factory-reset.service htool-restore-recovery.service htoold.service htool-hardware.service
+systemctl --root="$rootfs" enable avahi-daemon.service htool-account.socket htool-web.socket htool-redirect.socket htool-hardware.socket htool-maintenance.socket htool-maintenance.service htool-firmware-check.socket htool-factory-reset.service htool-restore-recovery.service htoold.service htool-hardware.service houzzkit-ethernet-tuning.service
 
 if [[ -n "$ota_binary" ]]; then
   install -D -m 0755 "$ota_binary" "$rootfs/usr/local/bin/htool-ota"

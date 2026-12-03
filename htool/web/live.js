@@ -84,23 +84,92 @@ function subscribeWorkspace(topic, receive, report) {
   }
 
   if (location.pathname === "/") {
+    const unavailable = "—";
+
+    function hardwareIcon(name) {
+      const ns = "http://www.w3.org/2000/svg";
+      const icon = document.createElementNS(ns, "svg");
+      const use = document.createElementNS(ns, "use");
+      icon.classList.add("action-icon");
+      icon.setAttribute("aria-hidden", "true");
+      use.setAttribute("href", "/icons.svg#" + name);
+      icon.append(use);
+      return icon;
+    }
+
+    function hardwareRows(id, rows) {
+      const list = el(id);
+      list.replaceChildren();
+      for (const {name, icon, value, status, addresses} of rows) {
+        const row = document.createElement("div");
+        const label = document.createElement("dt");
+        const reading = document.createElement("dd");
+        label.append(hardwareIcon(icon), name);
+        reading.append(value);
+        if (status) {
+          const badge = document.createElement("span");
+          badge.className = "link-icon";
+          badge.dataset.state = status.state;
+          badge.title = status.label;
+          badge.setAttribute("role", "img");
+          badge.setAttribute("aria-label", status.label);
+          badge.append(hardwareIcon(status.icon));
+          reading.append(badge);
+        }
+        row.append(label, reading);
+        if (addresses?.length) {
+          const details = document.createElement("dd");
+          details.className = "port-addresses";
+          for (const address of addresses) {
+            const line = document.createElement("span");
+            line.textContent = address;
+            details.append(line);
+          }
+          row.append(details);
+        }
+        list.append(row);
+      }
+    }
+
     subscribeWorkspace("hardware", (data) => {
-      const {cpu, soc, memory, mounts, disks, network} = data;
-      summaryList("live-system", [
-        ["CPU", cpu == null ? "等待采样" : cpu.toFixed(1) + "%"],
-        ["SoC 温度", soc == null ? "不可用" : soc.toFixed(1) + " °C"],
-        ["内存可用 / 总量", memory ? storageSize(memory.available) + " / " + storageSize(memory.total) : "不可用"]
+      const {cpu, soc, memory, mounts = [], disks = [], network = []} = data;
+      const ports = network || [];
+      const volumes = mounts || [];
+      const drives = disks || [];
+      hardwareRows("live-system", [
+        {name: "CPU", icon: "cpu", value: cpu == null ? unavailable : cpu.toFixed(1) + "%"},
+        {name: "温度", icon: "thermometer", value: soc == null ? unavailable : soc.toFixed(1) + " °C"},
+        {name: "可用内存", icon: "memory-stick", value: memory ?
+          storageSize(memory.available) + " / " + storageSize(memory.total) : unavailable}
       ]);
-      summaryList("live-disks", [
-        ...(disks || []).map((d) => [d.name, [d.model, storageSize(d.size)].filter(Boolean).join(" · ")]),
-        ...(mounts || []).map((m) => [m.path, [m.source, m.format,
-          "可用 " + storageSize(m.available) + " / " + storageSize(m.total)].filter(Boolean).join(" · ")])
+
+      const link = {
+        up: {label: "已连接", icon: "link"},
+        down: {label: "无链路", icon: "unlink"},
+        unknown: {label: "状态未知", icon: "circle-help"}
+      };
+      hardwareRows("live-network", ports.length ? ports.map((port) => ({
+        name: port.name,
+        icon: "ethernet-port",
+        value: port.state === "up" && port.speed ? port.speed.toLocaleString() + " Mb/s" : unavailable,
+        status: {...(link[port.state] || link.unknown), state: port.state},
+        addresses: port.state === "up" ? port.addresses : undefined
+      })) : [{name: "物理网口", icon: "ethernet-port", value: unavailable}]);
+      hardwareRows("live-disks", [
+        ...(drives.length ? drives.map((disk) => ({
+          name: disk.name.startsWith("mmcblk") ? "eMMC" : disk.name.startsWith("nvme") ? "NVMe" : disk.name,
+          icon: "hard-drive", value: storageSize(disk.size)
+        })) : [{name: "磁盘", icon: "hard-drive", value: unavailable}]),
+        ...volumes.map((mount) => ({name: mount.path === "/" ? "根分区可用" : mount.path,
+          icon: "database", value: storageSize(mount.available) + " / " + storageSize(mount.total)}))
       ]);
-      const links = {up: "已连接", down: "无链路", unknown: "状态未知"};
-      summaryList("live-network", (network || []).map((port) => [
-        port.name, [links[port.state], port.speed ? port.speed + " Mb/s" : "", ...(port.addresses || [])].filter(Boolean).join(" · ")
-      ]));
-      el("live-hardware-status").textContent = "最近采样 " + new Date(data.checked).toLocaleTimeString();
+      el("storage-details").hidden = !drives.length && !volumes.length;
+      summaryList("live-disk-details", [
+        ...drives.map((disk) => [disk.name, [disk.model, storageSize(disk.size)].filter(Boolean).join(" · ")]),
+        ...volumes.map((mount) => [mount.path, [mount.source, mount.format].filter(Boolean).join(" · ")])
+      ]);
+      el("live-hardware-status").textContent = new Date(data.checked).toLocaleTimeString();
+      el("live-hardware-status").title = "最近采样";
     }, (error) => { if (error) el("live-hardware-status").textContent = error; });
   }
 

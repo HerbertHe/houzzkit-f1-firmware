@@ -156,7 +156,7 @@ Ubuntu 和 Armbian 均预装 Docker 和 Compose v2，1Panel 由用户自行安�
 
 两套固件的 Docker 防火墙工具使用 `iptables-nft` 和 `ip6tables-nft`。containerd 优先使用管理员已配置的数据路径。默认数据路径位于 OverlayFS 时，启动脚本会使用独立挂载且可写的 ext4 `/userdata/containerd`。挂载不符合要求时，containerd 会报错并暂停启动。Docker 的 `data-root` 仍由 Docker 自身配置。 [1Panel 安装前的 Docker 验证](docs/docker-hardware-passthrough.md#安装-1panel-前验证-docker)
 
-「硬件状态」通过 WebSocket 更新 CPU 使用率、SoC 温度、内存、磁盘和物理网口。「数据与存储」推送维护任务状态及还原阶段；「容器状态」显示 Docker 运行状态并按需读取最近 200 行日志。Force1 状态灯跟随 htoold 应用心跳，硬件看门狗由 systemd 独立管理。 [运行状态与验收](docs/workbench-live-status.md)
+「硬件状态」通过 WebSocket 更新 CPU 使用率、SoC 温度、内存、磁盘和物理网口。「数据与存储」推送维护任务状态及还原阶段；「容器状态」显示 Docker 运行状态并按需读取最近 200 行日志。Force1 状态灯根据本机 HTTPS 工作台是否就绪点亮，硬件看门狗由 systemd 独立管理。两种固件在板载双网口上采用相同的 IRQ 与 RPS 分配。 [运行状态与验收](docs/workbench-live-status.md)
 
 工作台的「串口助手」支持 J22 上的两路 RS232 和一路 RS485，通过 WebSocket 实时收发文本与 HEX，显示毫秒时间戳及独立的 TX/RX 字节数。 [引脚、Zigbee 接口和使用方法](docs/serial-assistant.md)
 
@@ -166,7 +166,7 @@ Ubuntu 和 Armbian 均预装 Docker 和 Compose v2，1Panel 由用户自行安�
 
 串口助手使用 Gorilla WebSocket。 [依赖许可证](htool/GORILLA-WEBSOCKET-LICENSE)
 
-工作台的陶土色配色、侧栏和卡片布局参考了 **7Dollar**。 [itsmaiGe/luci-theme-7dollar](https://github.com/itsmaiGe/luci-theme-7dollar)
+工作台的陶土色配色、侧栏、卡片和登录页布局参考了 **7Dollar**。 [itsmaiGe/luci-theme-7dollar](https://github.com/itsmaiGe/luci-theme-7dollar)
 
 ### 固件更新与 OTA
 

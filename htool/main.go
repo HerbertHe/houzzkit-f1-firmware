@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -116,9 +115,6 @@ func runWeb(listener net.Listener) error {
 		MaxHeaderBytes:    8192,
 		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: deviceCertificates(identityDir)},
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go pulseWebHeartbeat(ctx)
 	return server.ServeTLS(listener, "", "")
 }
 

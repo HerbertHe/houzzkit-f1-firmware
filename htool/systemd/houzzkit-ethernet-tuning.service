@@ -1,0 +1,15 @@
+[Unit]
+Description=Houzzkit Force1 onboard Ethernet IRQ and receive steering
+Before=systemd-networkd.service
+
+[Service]
+ExecStart=/usr/local/libexec/houzzkit-ethernet-tuning
+Restart=on-failure
+RestartSec=2s
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

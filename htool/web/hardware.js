@@ -30,6 +30,19 @@ async function hardwareFetch(path, options) {
 if (hardwareRoute === "/") {
   const status = byID("coordinator-status");
   const refresh = byID("coordinator-refresh");
+  const stateBox = byID("coordinator-state");
+  const detailBox = byID("coordinator-details");
+  const detailLine = byID("coordinator-detail");
+  const icon = byID("coordinator-icon");
+
+  function display(state, label, detail) {
+    stateBox.dataset.state = state;
+    status.textContent = label;
+    icon.setAttribute("href", "/icons.svg#" + (state === "connected" ? "circle-check" :
+      state === "waiting" ? "circle-help" : "circle-alert"));
+    detailLine.textContent = detail;
+    detailBox.hidden = !detail;
+  }
 
   async function load() {
     if (refresh.disabled) return;
@@ -37,9 +50,10 @@ if (hardwareRoute === "/") {
     try {
       const {coordinator} = await hardwareFetch("/api/v1/hardware");
       const {state, device, detail} = coordinator;
-      status.textContent = [stateLabels[state] || state, device, detail].filter(Boolean).join(" · ");
+      display(state, state === "connected" ? "就绪" : state === "waiting" ? "等待中" : stateLabels[state] || state,
+        [device, detail].filter(Boolean).join(" · "));
     } catch (error) {
-      status.textContent = error.message;
+      display("error", "读取失败", error.message);
     } finally {
       refresh.disabled = false;
     }

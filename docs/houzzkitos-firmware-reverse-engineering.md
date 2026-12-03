@@ -62,7 +62,7 @@ SSD 管理可沿用分层思路。先展示整盘是否存在、分区及文件�
 
 接入新状态灯定义前，从仓库 `rk3568-jl-rm01.dts` 单独生成的 DTB 与原厂 2.0.0 boot 中的 DTB 逐字节一致。两者的 SHA-256 均为 `064af72f7c2ccd24c6af168b455c6cb8e6d986db981656181f9fbd529456ee4e`。Ubuntu 和 Armbian 使用同一 BSP 板级目标，网口时序、PCIe/NVMe、UART 和其他板级配置已经沿用。该比对覆盖 DTB，整套用户态配置和实机驱动加载仍需各自核对。 [板级设备树](../houzzkit-f1-bsp-k6199/kernel-6.1/arch/arm64/boot/dts/rockchip/rk3568-jl-rm01.dts)
 
-原厂启用了 `setup-eth-smp.service`。其中的 `setup-net-smp.sh` 只挑选驱动名为 `r8125` 的网卡，为 IRQ 和 RPS 设置 CPU 分配。若实机确实使用该驱动，且双口并发出现软中断集中或吞吐下降，再以实际网卡和 IRQ 名称验证效果。原厂还带有 `rtl8822c.conf` 驱动黑名单。需要确认实际加载驱动与冲突现象后再评估。两项均作为故障排查依据。
+原厂启用了 `setup-eth-smp.service`。其中的 `setup-net-smp.sh` 只挑选驱动名为 `r8125` 的网卡，为 IRQ 和 RPS 设置 CPU 分配。该脚本的四核配置将第一口与第二口的主队列 IRQ 分别分配给 CPU1 和 CPU2，RX0 的 RPS 掩码分别为 `b` 和 `d`。当前固件将同一 CPU 分配应用到设备树中的板载 RK3568 GMAC，并使用 BSP 驱动注册的 IRQ 名称。原厂还带有 `rtl8822c.conf` 驱动黑名单。需要确认实际加载驱动与冲突现象后再评估。两项均作为故障排查依据。
 
 ## 证据索引
 

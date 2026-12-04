@@ -57,10 +57,12 @@ jobs:
         run: |
           touch docs/.vitepress/dist/.nojekyll
           printf '%s\n' "$GITHUB_SHA" > docs/.vitepress/dist/source-commit.txt
-      - uses: actions/upload-pages-artifact@v5
+      - uses: actions/upload-artifact@v7
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:
+          name: documentation-site
           path: docs/.vitepress/dist
+          compression-level: 0
           retention-days: 7
           include-hidden-files: true
 
@@ -71,49 +73,19 @@ jobs:
     permissions:
       contents: write
       actions: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Download the exact site artifact
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name github-pages --dir "$RUNNER_TEMP/pages-artifact"
-          mkdir "$RUNNER_TEMP/site"
-          tar -xf "$RUNNER_TEMP/pages-artifact/artifact.tar" -C "$RUNNER_TEMP/site"
-          test -s "$RUNNER_TEMP/site/index.html"
-          test "$(cat "$RUNNER_TEMP/site/source-commit.txt")" = "$GITHUB_SHA"
-      - uses: actions/checkout@v6
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name documentation-site --dir site
+          test -s site/index.html
+          test "$(cat site/source-commit.txt)" = "$GITHUB_SHA"
+          test "$(tr -d '[:space:]' < site/CNAME)" = "houzzkit.ibert.me"
+      - name: Publish to gh-pages
+        uses: peaceiris/actions-gh-pages@v4
         with:
-          path: publication
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /LICENSE
-          persist-credentials: true
-      - name: Update gh-pages
-        working-directory: publication
-        env:
-          SOURCE_SHA: ${{ github.sha }}
-        run: |
-          if git ls-remote --exit-code --heads origin gh-pages; then
-            git fetch --no-tags origin gh-pages
-            git checkout -B gh-pages FETCH_HEAD
-          else
-            git checkout --orphan gh-pages
-          fi
-          git read-tree --empty
-          git sparse-checkout disable
-          rsync -a --delete --exclude=.git/ "$RUNNER_TEMP/site/" ./
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add --all
-          if ! git diff --cached --quiet; then
-            git commit -m "docs: publish ${SOURCE_SHA}"
-            git push origin gh-pages
-          fi
-      - name: Deploy the same artifact to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v5
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./site
+          cname: houzzkit.ibert.me
+          commit_message: "docs: publish ${{ github.sha }}"

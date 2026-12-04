@@ -21,11 +21,11 @@ npm run docs:preview
 
 ## CI 与上线
 
-`docs.yml` 监控文档源码、依赖、根 README/CHANGELOG/许可证和文档构建脚本。PR 执行链接检查与构建。main 推送或从 main 手动触发时，构建完成后将静态文件同步到 gh-pages，并通过官方 Pages 作业部署同一份文件。
+`docs.yml` 监控文档源码、依赖、根 README/CHANGELOG/许可证和文档构建脚本。PR 执行链接检查与构建。main 推送或从 main 手动触发时，构建完成后将静态文件同步到 gh-pages，由 GitHub Pages 从该分支发布。
 
-仓库管理员首次在 Settings → Pages 将 Source 设为 GitHub Actions。github-pages 环境允许 main 部署；gh-pages 分支用于查看与追踪站点产物。文档不进入固件 Release。
+仓库管理员在 Settings → Pages 将 Source 设为 **Deploy from a branch**，Branch 选择 **gh-pages**，目录选择 **/(root)**。自定义域名为 **houzzkit.ibert.me**，DNS 指向 GitHub Pages。`CNAME` 和 `.nojekyll` 随产物写入 gh-pages。
 
-`GITHUB_TOKEN` 创建的分支提交不会自动触发 Pages 分支构建，因此本站在同一 workflow 显式部署 Pages。站点地址为 https://houzzkit.ibert.me，CNAME 随产物写入 gh-pages。DNS 解析和 Pages 自定义域名由仓库管理员设置。运行失败可以重跑。构建或检查失败时不发布新站点。发布提交包含对应 main 的 SHA，可在工作流记录中追溯。
+发布方式与 [HerbertHe.github.io 的发布工作流](https://github.com/HerbertHe/HerbertHe.github.io/blob/main/.github/workflows/deploy.yml) 相同：`peaceiris/actions-gh-pages@v4` 使用默认 `GITHUB_TOKEN` 和 `contents: write` 把静态文件推到 gh-pages，由 GitHub 自带的 Pages 工作流发布该分支。推送前核对产物中的 main 提交和 `CNAME`。构建或检查失败时不推送站点，失败可以重跑；推送完成后在 Pages 页面或 GitHub 自动创建的 Pages 工作流确认实际发布结果。站点地址为 https://houzzkit.ibert.me。文档不进入固件 Release。
 
 ## 检查范围
 

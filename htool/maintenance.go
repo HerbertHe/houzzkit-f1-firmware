@@ -250,10 +250,12 @@ func (m *maintenance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		servePanelConfig(w, r)
 	case otaProgressURL:
 		m.firmwareProgress(w, r)
-	case "/api/v1/firmware/ota", "/api/v1/firmware/ota/preflight", "/api/v1/firmware/ota/stage", "/api/v1/firmware/ota/install", "/api/v1/firmware/ota/discard", "/api/v1/firmware/ota/retry-panel":
+	case "/api/v1/firmware/ota", "/api/v1/firmware/ota/preflight", "/api/v1/firmware/ota/stage", "/api/v1/firmware/ota/install", "/api/v1/firmware/ota/discard", "/api/v1/firmware/ota/retry-panel", "/api/v1/firmware/ota/proxy":
 		m.firmwareOTA(w, r)
 	case "/api/v1/storage/reset-preview", "/api/v1/storage/reset":
 		m.factoryReset(w, r, owner)
+	case "/api/v1/storage/usage":
+		serveDirectoryStorageUsage(w, r)
 	case "/api/v1/storage/inventory":
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer cancel()

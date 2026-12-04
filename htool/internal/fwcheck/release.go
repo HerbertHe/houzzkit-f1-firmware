@@ -111,21 +111,18 @@ func (v version) newerThan(other version) bool {
 	return v.day > other.day || v.day == other.day && v.serial > other.serial
 }
 
-func NewClient() *http.Client {
-	return &http.Client{
-		Timeout: 7 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if req.URL.Scheme != "https" || req.URL.User != nil || req.URL.Port() != "" || len(via) >= 4 {
-				return errors.New("固件发布重定向无效")
-			}
-			switch req.URL.Hostname() {
-			case "api.github.com", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com":
-				return nil
-			default:
-				return errors.New("固件发布重定向目标不受支持")
-			}
-		},
+func checkReleaseRedirect(req *http.Request, via []*http.Request) error {
+	if req.URL.Scheme != "https" || req.URL.User != nil || req.URL.Port() != "" || len(via) >= 4 {
+		return errors.New("固件发布重定向无效")
 	}
+	if !isReleaseHost(req.URL.Hostname()) {
+		return errors.New("固件发布重定向目标不受支持")
+	}
+	return nil
+}
+
+func NewClient() *http.Client {
+	return &http.Client{Timeout: 7 * time.Second, CheckRedirect: checkReleaseRedirect}
 }
 
 func getJSON(ctx context.Context, client *http.Client, location string, limit int64, dst any) (bool, error) {

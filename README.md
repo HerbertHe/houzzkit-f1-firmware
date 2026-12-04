@@ -155,8 +155,8 @@ HTTP 80 会跳转到 HTTPS 443，密码仅通过 HTTPS 提交。网页服务监�
 首页 `/` 根据设备状态进入 `/welcome` 或 `/login`。登录页显示「欢迎回来」，使用系统管理员 root 密码。桌面侧栏常显，手机端通过右上角菜单图标展开导航和「退出登录」。
 
 - 「硬件状态」在一张总览内显示网口、系统资源、存储和 Zigbee。已连接且取得地址的网口会显示 IP。Zigbee 使用固定串口 `/dev/ttyUSB0`，可按需展开设备详情和 Compose 硬件直通。
-- 「启动检查」保留最近三次完整记录。「容器状态」显示 Docker 容器状态，并按需读取最近 200 行日志。
-- 「数据与存储」提供备份、还原、维护任务、清理旧副本及恢复出厂。「日志」提供查询、导出和清理受管记录。 [备份、还原与日志用法](docs/htool-backup-usage.md)
+- 「启动检查」保留最近三次完整记录。「容器状态」以卡片显示 Docker 容器，点「日志」在弹窗读取最近 200 行日志。
+- 「数据与存储」显示 eMMC 分区和占用，提供备份、还原、维护任务、清理旧副本及恢复出厂。「日志」提供查询、导出和清理受管记录。 [备份、还原与日志用法](docs/htool-backup-usage.md)
 - 「固件更新」提供「检查更新」「版本详情」及在线更新操作。 [目录式 OTA 使用与验收](docs/directory-ota.md)
 
 Ubuntu 和 Armbian 均预装 Docker 和 Compose v2，1Panel 由用户自行安装。开机时先检查 Zigbee 固定串口，再启动 Docker。串口缺失时，等待结束后 Docker 仍可启动。设备直通、自启和 1Panel 编排方法见 [Docker 硬件直通指南](docs/docker-hardware-passthrough.md)。
@@ -169,7 +169,7 @@ Ubuntu 和 Armbian 均预装 Docker 和 Compose v2，1Panel 由用户自行安�
 
 工作台的「串口助手」支持 J22 上的两路 RS232 和一路 RS485，通过 WebSocket 实时收发文本与 HEX，显示毫秒时间戳及独立的 TX/RX 字节数。 [引脚、Zigbee 接口和使用方法](docs/serial-assistant.md)
 
-使用 1Panel v2 官方方式安装后，刷新 htool 工作台即可看到 **1Panel** 菜单。点击右侧外链图标，在新标签打开 1Panel 的安全登录页。链接沿用当前 htool 页面使用的协议和主机名或 IP，仅替换为 1Panel 配置的端口和安全入口路径。htool 默认使用 HTTPS，因此 1Panel 也需要在对应端口提供 HTTPS，并接受当前访问设备的主机名或 IP。未安装 1Panel 时，工作台隐藏菜单。
+使用 1Panel v2 官方方式安装后，刷新 htool 工作台即可看到 **1Panel** 菜单。点击右侧外链图标，在新标签打开 1Panel 的安全登录页。链接沿用当前工作台的主机名或 IP，使用 1Panel 设置的端口和安全入口。1Panel 默认通过 HTTP 访问，开启面板 SSL 后使用 HTTPS。未安装 1Panel 时，工作台隐藏菜单。
 
 工作台图标使用 Iconify 收录的 [Lucide](https://icon-sets.iconify.design/lucide/)，随固件离线提供。 [图标许可证](htool/LUCIDE-LICENSE)
 
@@ -180,6 +180,8 @@ Ubuntu 和 Armbian 均预装 Docker 和 Compose v2，1Panel 由用户自行安�
 ### 固件更新与 OTA
 
 首次安装 OTA 固件时，请按上面的刷机指引，用 USB 刷入对应发行版的整包。**整包刷机会清除设备原有数据。** 刷入首版并完成工作台初始化后，后续版本可在工作台的 **固件更新** 中安装。工作台按本机发行版、板型和磁盘布局检查正式 Release。找到兼容版本后，可依次检查升级空间、下载或续传，再安装并重启。
+
+「更新连接设置」可保存 ghproxy 的 HTTPS 前缀，留空直连 GitHub。版本检查、设备在线下载和页面的固件资产下载链接使用该前缀。 [目录式 OTA 操作](docs/directory-ota.md)
 
 两种固件均使用同一个 eMMC ext4 文件系统存放系统部署和 `/userdata`。OTA 先检查可用空间和 inode，再下载、校验并解包候选部署。试启动通过管理网络、HTTPS、SSH 和容器运行时检查后才确认。确认后清理旧部署及下载文件，失败时启动上一版并清理候选部署。升级期间工作台显示进度，设备重启后页面自动重连。
 

@@ -21,6 +21,30 @@ func TestLiveCPUUsesCounterDeltas(t *testing.T) {
 	}
 }
 
+func TestLiveNetworkRatesUseInterfaceCounterDeltas(t *testing.T) {
+	start := time.Now()
+	before := networkCounters{name: "eno1", at: start, rx: 1000, tx: 500}
+	after := networkCounters{name: "eno1", at: start.Add(2 * time.Second), rx: 4000, tx: 2500}
+	if got := before.rates(after); got == nil || *got != (networkRates{1500, 1000}) {
+		t.Fatalf("unexpected network rates: %+v", got)
+	}
+
+	idle := before
+	idle.at = start.Add(time.Second)
+	if got := before.rates(idle); got == nil || *got != (networkRates{}) {
+		t.Fatalf("idle interface must report zero traffic: %+v", got)
+	}
+
+	reset := after
+	reset.rx = 1
+	renamed := after
+	renamed.name = "eno2"
+	if (networkCounters{}).rates(after) != nil || before.rates(reset) != nil ||
+		before.rates(renamed) != nil || before.rates(before) != nil {
+		t.Fatal("network rate reported without comparable samples")
+	}
+}
+
 func TestDockerOutputKeepsOnlyBoundedTail(t *testing.T) {
 	for _, sizes := range [][2]int{{maxDockerLogBytes - 1, 100}, {4, maxDockerLogBytes + 200}} {
 		first, last := bytes.Repeat([]byte("a"), sizes[0]), bytes.Repeat([]byte("b"), sizes[1])

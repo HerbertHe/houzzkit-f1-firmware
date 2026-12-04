@@ -32,7 +32,7 @@
         <a href="/storage"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#database"></use></svg>数据与存储</a>
         <a href="/apps"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#panels-top-left"></use></svg>容器状态</a>
         {{if .PanelInstalled}}
-        <a class="external-menu" href="/1panel" target="_blank" rel="noopener noreferrer" aria-label="在新标签打开 1Panel" title="在新标签打开">
+        <a class="external-menu external-link" href="/1panel" target="_blank" rel="noopener noreferrer" aria-label="在新标签打开 1Panel" title="在新标签打开">
           <svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#panels-top-left"></use></svg>
           <span>1Panel</span>
           <svg class="action-icon external-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#external-link"></use></svg>
@@ -102,12 +102,14 @@
           <details class="hardware-group hardware-details compose-details">
             <summary><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#usb"></use></svg>Compose 硬件直通<svg class="action-icon" aria-hidden="true"><use href="/icons.svg#chevron-down"></use></svg></summary>
             <p class="note">将这段合并到 Zigbee2MQTT 服务。已有重启策略时，请保留原有设置。</p>
-            <pre id="compose-devices"><code>restart: unless-stopped
+            <div class="compose-snippet">
+              <pre id="compose-devices"><code>restart: unless-stopped
 devices:
   - "/dev/ttyUSB0:/dev/zigbee:rw"</code></pre>
-            <footer>
-              <a class="button action-button" href="https://github.com/HerbertHe/houzzkit-f1-firmware/blob/main/docs/docker-hardware-passthrough.md"><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#book-open"></use></svg>直通指南</a>
               <button id="copy-compose" type="button" class="action-button icon-button" title="复制" aria-label="复制"><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#copy"></use></svg></button>
+            </div>
+            <footer>
+              <a class="button action-button external-link" href="https://github.com/HerbertHe/houzzkit-f1-firmware/blob/main/docs/docker-hardware-passthrough.md" target="_blank" rel="noopener noreferrer" title="在新标签页打开"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#book-open"></use></svg><span>直通指南</span><svg class="action-icon external-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#external-link"></use></svg></a>
             </footer>
           </details>
         </div>
@@ -174,6 +176,25 @@ devices:
       <section data-route="/storage" hidden>
         <h1>数据与存储</h1>
         <article class="account">
+          <div class="card-heading">
+            <h2><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#hard-drive"></use></svg>空间占用</h2>
+            <button type="button" id="storage-usage-refresh" class="icon-button" title="刷新空间占用" aria-label="刷新空间占用">
+              <svg class="action-icon" aria-hidden="true"><use href="/icons.svg#refresh-cw"></use></svg>
+            </button>
+          </div>
+          <p id="storage-usage-status" class="note" role="status">正在统计空间…</p>
+          <div id="storage-usage" class="emmc-usage" hidden>
+            <div class="emmc-usage-heading">
+              <h3><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#hard-drive"></use></svg>eMMC</h3>
+              <strong id="storage-emmc-capacity"></strong>
+            </div>
+            <div id="storage-emmc-bar" class="emmc-bar" aria-hidden="true"></div>
+            <dl id="storage-emmc-partitions" class="emmc-legend"></dl>
+            <h3>共享 ext4 占用</h3>
+            <dl id="storage-ext4-usage" class="emmc-legend"></dl>
+          </div>
+        </article>
+        <article class="account">
           <h2><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#download"></use></svg>备份</h2>
           <label for="backup-profile">备份范围</label>
           <select id="backup-profile"><option value="config">仅配置</option><option value="full">完整用户数据</option></select>
@@ -216,18 +237,43 @@ devices:
         </article>
       </section>
       <section data-route="/apps" hidden>
-        <h1>容器状态</h1>
-        <article class="account">
-          <h2><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#panels-top-left"></use></svg>Docker 容器</h2>
+        <div class="page-heading">
+          <h1>容器状态</h1>
           <p id="container-live-status" class="note" role="status">正在读取 Docker 容器状态…</p>
-          <label for="container-list">容器及运行状态</label>
-          <select id="container-list"></select>
-          <footer>
-            <button id="container-log-read" type="button" class="action-button" disabled><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#scroll-text"></use></svg>读取最近日志</button>
-          </footer>
-          <p id="container-log-status" class="note" role="status"></p>
-          <pre id="container-log-records" aria-label="容器日志" tabindex="0"></pre>
-        </article>
+        </div>
+        <div id="container-list" class="container-grid"></div>
+        <template id="container-card">
+          <article class="account container-card">
+            <div class="container-heading">
+              <svg class="action-icon" aria-hidden="true"><use href="/icons.svg#panels-top-left"></use></svg>
+              <h2></h2>
+              <span class="container-state"></span>
+            </div>
+            <p class="container-image"></p>
+            <p class="note container-runtime"></p>
+            <footer>
+              <button type="button" class="action-button"><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#scroll-text"></use></svg>日志</button>
+            </footer>
+          </article>
+        </template>
+        <dialog id="container-log-dialog" aria-labelledby="container-log-title">
+          <article class="account">
+            <div class="card-heading">
+              <div>
+                <h2 id="container-log-title"><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#scroll-text"></use></svg>容器日志</h2>
+                <p id="container-log-name" class="note"></p>
+              </div>
+              <form method="dialog">
+                <button type="submit" class="icon-button" title="关闭日志" aria-label="关闭日志" autofocus><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#x"></use></svg></button>
+              </form>
+            </div>
+            <p id="container-log-status" class="note" role="status"></p>
+            <pre id="container-log-records" aria-label="容器日志内容" tabindex="0"></pre>
+            <footer>
+              <button id="container-log-read" type="button" class="action-button"><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#refresh-cw"></use></svg>刷新日志</button>
+            </footer>
+          </article>
+        </dialog>
       </section>
       <section data-route="/logs" hidden>
         <h1>日志</h1>
@@ -306,7 +352,7 @@ devices:
             </dl>
           </details>
           <footer class="firmware-links">
-            <a class="button" href="https://github.com/HerbertHe/houzzkit-f1-firmware/releases"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#external-link"></use></svg>正式发布</a>
+            <a class="button external-link" href="https://github.com/HerbertHe/houzzkit-f1-firmware/releases" target="_blank" rel="noopener noreferrer" title="在新标签页打开"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#package-check"></use></svg><span>正式发布</span><svg class="action-icon external-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#external-link"></use></svg></a>
             <a class="button" href="/storage"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#database"></use></svg>备份数据</a>
           </footer>
         </article>
@@ -315,8 +361,6 @@ devices:
           <div class="inline-status"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#activity"></use></svg><p id="ota-status" role="status">正在检查本机 OTA 能力…</p></div>
           <pre id="ota-detail" hidden></pre>
           <p id="ota-manual-packages" class="note" hidden></p>
-          <button type="button" id="ota-usage-refresh" hidden><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#hard-drive"></use></svg>查看空间占用</button>
-          <p id="ota-usage" class="note" role="status" hidden></p>
           <p id="ota-panel-status" class="note" role="status" hidden></p>
           <button type="button" id="ota-retry-panel" hidden class="action-button"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#refresh-cw"></use></svg><span class="button-label">重试恢复 1Panel</span></button>
           <footer class="ota-actions">
@@ -326,14 +370,29 @@ devices:
             <button type="button" id="ota-discard" disabled class="action-button"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#x"></use></svg><span class="button-label">清理暂存</span></button>
           </footer>
         </article>
+        <details class="account hardware-details">
+          <summary><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#link"></use></svg>更新连接设置<svg class="action-icon" aria-hidden="true"><use href="/icons.svg#chevron-down"></use></svg></summary>
+          <form id="firmware-proxy">
+            <label for="firmware-proxy-prefix">ghproxy 前缀</label>
+            <input id="firmware-proxy-prefix" type="url" maxlength="512" placeholder="https://proxy.example/" spellcheck="false" autocapitalize="none" aria-describedby="firmware-proxy-note">
+            <p class="note" id="firmware-proxy-note">留空直连 GitHub。仅填写信任的 HTTPS 代理前缀。</p>
+            <footer>
+              <span id="firmware-proxy-status" class="note" role="status"></span>
+              <button id="firmware-proxy-save" type="submit" disabled><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#check"></use></svg>保存</button>
+            </footer>
+          </form>
+        </details>
         <article id="firmware-candidate" class="account" hidden>
           <h2><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#package-check"></use></svg>正式发布</h2>
-          <p><a id="firmware-release"></a></p>
+          <p><a id="firmware-release" class="external-link" target="_blank" rel="noopener noreferrer" title="在新标签页打开"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#package-check"></use></svg><span id="firmware-release-name"></span><svg class="action-icon external-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#external-link"></use></svg></a></p>
           <p id="firmware-release-meta" class="note"></p>
           <ul id="firmware-downloads" hidden></ul>
+          <template id="firmware-download-link">
+            <a class="external-link" target="_blank" rel="noopener noreferrer" title="在新标签页打开"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#download"></use></svg><span></span><svg class="action-icon external-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#external-link"></use></svg></a>
+          </template>
           <pre id="firmware-release-notes" hidden></pre>
           <p class="note">使用 USB 刷机前，请先将备份保存到设备外并核验。</p>
-          <a class="button" href="https://github.com/HerbertHe/houzzkit-f1-firmware#刷机前准备"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#book-open"></use></svg>Windows 和 macOS 刷机指南</a>
+          <a class="button external-link" href="https://github.com/HerbertHe/houzzkit-f1-firmware#刷机前准备" target="_blank" rel="noopener noreferrer" title="在新标签页打开"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#book-open"></use></svg><span>Windows 和 macOS 刷机指南</span><svg class="action-icon external-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#external-link"></use></svg></a>
         </article>
       </section>
     </main>

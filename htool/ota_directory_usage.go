@@ -3,10 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func directoryUserPackages(ctx context.Context) ([]string, error) {
@@ -32,23 +35,106 @@ func directoryUserPackages(ctx context.Context) ([]string, error) {
 	return added, nil
 }
 
-func directoryStorageUsage(ctx context.Context) (map[string]uint64, error) {
-	stats, err := exec.CommandContext(ctx, "/usr/bin/df", "-B1", "--output=avail", "/userdata").Output()
-	free, parseErr := lastUsageNumber(stats)
-	if err != nil || parseErr != nil {
+type emmcPartitionUsage struct {
+	Name  string `json:"name"`
+	Bytes uint64 `json:"bytes"`
+}
+
+type emmcUsage struct {
+	Bytes      uint64               `json:"bytes"`
+	Partitions []emmcPartitionUsage `json:"partitions"`
+}
+
+type directoryUsage struct {
+	EMMC        emmcUsage `json:"emmc"`
+	Free        uint64    `json:"free"`
+	Deployments uint64    `json:"deployments"`
+	Userdata    uint64    `json:"userdata"`
+	Stage       uint64    `json:"stage"`
+}
+
+func blockUsageBytes(path string) (uint64, error) {
+	sectors, err := strconv.ParseUint(textFile(filepath.Join(path, "size"), 32), 10, 64)
+	if err != nil || sectors == 0 || sectors > ^uint64(0)/512 {
+		return 0, errors.New("无法读取 eMMC 容量")
+	}
+	return sectors * 512, nil
+}
+
+func directoryEMMCUsage(ctx context.Context) (emmcUsage, error) {
+	const sysroot = "/run/houzzkit/sysroot"
+	mounts, err := readResetMounts(ctx)
+	if err != nil {
+		return emmcUsage{}, err
+	}
+	mount := coveringMount(sysroot, mounts)
+	disk := emmcDevice(mount)
+	if mount.Target != sysroot || disk == "" {
+		return emmcUsage{}, errors.New("无法识别共享 ext4 所在的 eMMC")
+	}
+	return readEMMCUsage(filepath.Join("/sys/class/block", disk))
+}
+
+func readEMMCUsage(path string) (emmcUsage, error) {
+	total, err := blockUsageBytes(path)
+	if err != nil {
+		return emmcUsage{}, err
+	}
+	nodes, err := os.ReadDir(path)
+	if err != nil {
+		return emmcUsage{}, err
+	}
+	usage := emmcUsage{Bytes: total}
+	var allocated uint64
+	for _, node := range nodes {
+		part := filepath.Join(path, node.Name())
+		if !node.IsDir() || textFile(filepath.Join(part, "partition"), 16) == "" {
+			continue
+		}
+		size, err := blockUsageBytes(part)
+		if err != nil || size > total-allocated {
+			return emmcUsage{}, errors.New("无法核对 eMMC 分区容量")
+		}
+		name := node.Name()
+		for _, line := range strings.Split(textFile(filepath.Join(part, "uevent"), 1024), "\n") {
+			if label, ok := strings.CutPrefix(line, "PARTNAME="); ok && label != "" {
+				name, _, _ = strings.Cut(label, ":")
+				break
+			}
+		}
+		usage.Partitions = append(usage.Partitions, emmcPartitionUsage{Name: name, Bytes: size})
+		allocated += size
+	}
+	if len(usage.Partitions) == 0 {
+		return emmcUsage{}, errors.New("未识别到 eMMC 分区")
+	}
+	if allocated < total {
+		usage.Partitions = append(usage.Partitions, emmcPartitionUsage{Name: "预留及未分配", Bytes: total - allocated})
+	}
+	return usage, nil
+}
+
+func directoryStorageUsage(ctx context.Context) (*directoryUsage, error) {
+	disk, err := directoryEMMCUsage(ctx)
+	if err != nil {
+		return nil, err
+	}
+	_, free, ok := filesystemSpace("/userdata")
+	if !ok {
 		return nil, errors.New("无法读取共享 ext4 可用空间")
 	}
-	usage := map[string]uint64{"free": free, "stage": 0}
+	usage := &directoryUsage{EMMC: disk, Free: free}
 	for _, item := range []struct {
-		key, path string
-		exclude   []string
+		bytes   *uint64
+		path    string
+		exclude []string
 	}{
-		{"deployments", "/run/houzzkit/sysroot/deployments", []string{"--exclude=.candidate-*"}},
-		{"userdata", "/userdata", []string{"--exclude=.houzzkit-ota-stage", "--exclude=.houzzkit-ota-control"}},
-		{"stage", "/userdata/.houzzkit-ota-stage", nil},
-		{"stage", "/userdata/.houzzkit-ota-control", nil},
+		{&usage.Deployments, "/run/houzzkit/sysroot/deployments", []string{"--exclude=.candidate-*"}},
+		{&usage.Userdata, "/userdata", []string{"--exclude=.houzzkit-ota-stage", "--exclude=.houzzkit-ota-control"}},
+		{&usage.Stage, "/userdata/.houzzkit-ota-stage", nil},
+		{&usage.Stage, "/userdata/.houzzkit-ota-control", nil},
 	} {
-		if _, err := os.Lstat(item.path); errors.Is(err, os.ErrNotExist) && item.key == "stage" {
+		if _, err := os.Lstat(item.path); errors.Is(err, os.ErrNotExist) && item.bytes == &usage.Stage {
 			continue
 		}
 		args := append([]string{"-sx", "-B1"}, item.exclude...)
@@ -61,7 +147,7 @@ func directoryStorageUsage(ctx context.Context) (map[string]uint64, error) {
 		if err != nil {
 			return nil, err
 		}
-		usage[item.key] += n
+		*item.bytes += n
 	}
 	// Candidate deployment directories also occupy temporary update space.
 	if nodes, err := os.ReadDir("/run/houzzkit/sysroot/deployments"); err == nil {
@@ -77,7 +163,7 @@ func directoryStorageUsage(ctx context.Context) (map[string]uint64, error) {
 				if err != nil {
 					return nil, err
 				}
-				usage["stage"] += n
+				usage.Stage += n
 			}
 		}
 	} else {
@@ -86,10 +172,17 @@ func directoryStorageUsage(ctx context.Context) (map[string]uint64, error) {
 	return usage, nil
 }
 
-func lastUsageNumber(raw []byte) (uint64, error) {
-	fields := strings.Fields(string(raw))
-	if len(fields) == 0 {
-		return 0, errors.New("missing filesystem capacity")
+func serveDirectoryStorageUsage(w http.ResponseWriter, r *http.Request) {
+	if readFirmwareMetadata().Layout != "rockchip-gpt-directory-ota-v2" {
+		writeResult(w, result{Code: http.StatusConflict, Error: "当前固件布局不支持 eMMC 空间总览。"})
+		return
 	}
-	return strconv.ParseUint(fields[len(fields)-1], 10, 64)
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+	usage, err := directoryStorageUsage(ctx)
+	if err != nil {
+		maintenanceError(w, err)
+		return
+	}
+	maintenanceJSON(w, usage)
 }

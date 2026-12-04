@@ -321,7 +321,11 @@ func devicePreflight(version, action string) (resultErr error) {
 		return err
 	}
 	capacity.ReserveBytes += panelBytes
-	raw, m, err := fetchReleaseManifest(ctx, fwcheck.NewClient(), installed, version)
+	client, err := fwcheck.NewDeviceClient()
+	if err != nil {
+		return err
+	}
+	raw, m, err := fetchReleaseManifest(ctx, client, installed, version)
 	if err != nil {
 		return err
 	}

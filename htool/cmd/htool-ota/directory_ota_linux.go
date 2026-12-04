@@ -242,7 +242,11 @@ func directoryPreflight(installed fwcheck.Metadata, version, action string, sour
 	fetchCtx, stop := context.WithTimeout(context.Background(), 12*time.Second)
 	defer stop()
 	if source == nil {
-		raw, manifest, err = fetchReleaseManifest(fetchCtx, fwcheck.NewClient(), installed, version)
+		client, clientErr := fwcheck.NewDeviceClient()
+		if clientErr != nil {
+			return clientErr
+		}
+		raw, manifest, err = fetchReleaseManifest(fetchCtx, client, installed, version)
 		if err != nil {
 			return err
 		}

@@ -34,19 +34,23 @@ if (hardwareRoute === "/") {
   const detailBox = byID("coordinator-details");
   const detailLine = byID("coordinator-detail");
   const icon = byID("coordinator-icon");
+  let loading = false;
 
   function display(state, label, detail) {
-    stateBox.dataset.state = state;
-    status.textContent = label;
-    icon.setAttribute("href", "/icons.svg#" + (state === "connected" ? "circle-check" :
-      state === "waiting" ? "circle-help" : "circle-alert"));
-    detailLine.textContent = detail;
-    detailBox.hidden = !detail;
+    if (stateBox.dataset.state !== state) {
+      stateBox.dataset.state = state;
+      icon.setAttribute("href", "/icons.svg#" + (state === "connected" ? "circle-check" :
+        state === "waiting" ? "circle-help" : "circle-alert"));
+    }
+    if (status.textContent !== label) status.textContent = label;
+    if (detailLine.textContent !== detail) detailLine.textContent = detail;
+    if (detailBox.hidden !== !detail) detailBox.hidden = !detail;
   }
 
-  async function load() {
-    if (refresh.disabled) return;
-    refresh.disabled = true;
+  async function load(manual = false) {
+    if (loading) return;
+    loading = true;
+    if (manual) refresh.disabled = true;
     try {
       const {coordinator} = await hardwareFetch("/api/v1/hardware");
       const {state, device, detail} = coordinator;
@@ -55,11 +59,12 @@ if (hardwareRoute === "/") {
     } catch (error) {
       display("error", "读取失败", error.message);
     } finally {
-      refresh.disabled = false;
+      loading = false;
+      if (manual) refresh.disabled = false;
     }
   }
 
-  refresh.addEventListener("click", load);
+  refresh.addEventListener("click", () => load(true));
   byID("copy-compose").addEventListener("click", async (event) => {
     const button = event.currentTarget;
     try {

@@ -6,19 +6,20 @@ import (
 	"testing"
 )
 
-func TestPanelLoginURLUsesWorkbenchSchemeAndHost(t *testing.T) {
+func TestPanelLoginURLUsesPanelSSLAndWorkbenchHost(t *testing.T) {
 	settings := panelSettings{ServerPort: "18443", SecurityEntrance: "/safe-entry/"}
-	for _, tc := range []struct{ scheme, host, want string }{
-		{"https", "houzzkit.local", "https://houzzkit.local:18443/safe-entry"},
-		{"http", "192.168.1.2", "http://192.168.1.2:18443/safe-entry"},
-		{"https", "[2001:db8::1]", "https://[2001:db8::1]:18443/safe-entry"},
+	for _, tc := range []struct{ ssl, host, want string }{
+		{"", "houzzkit.local", "http://houzzkit.local:18443/safe-entry"},
+		{"Disable", "192.168.1.2", "http://192.168.1.2:18443/safe-entry"},
+		{"Enable", "[2001:db8::1]", "https://[2001:db8::1]:18443/safe-entry"},
 	} {
-		if got := settings.loginURL(tc.scheme, tc.host, 443); got != tc.want {
+		settings.SSL = tc.ssl
+		if got := settings.loginURL(tc.host, 443); got != tc.want {
 			t.Errorf("login URL = %q, want %q", got, tc.want)
 		}
 	}
 	settings.ServerPort = "443"
-	if got := settings.loginURL("https", "houzzkit.local", 443); got != "" {
+	if got := settings.loginURL("houzzkit.local", 443); got != "" {
 		t.Fatalf("link to the workbench port should be rejected: %q", got)
 	}
 }

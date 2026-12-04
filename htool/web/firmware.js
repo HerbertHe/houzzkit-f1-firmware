@@ -20,6 +20,29 @@ if (window.location.pathname === "/firmware") {
     return value && !Number.isNaN(date.getTime()) ? date.toLocaleString() : "暂无";
   }
 
+  let proxyPrefix = byId("firmware-proxy-prefix").value;
+  let downloadFiles = [];
+
+  function renderDownloads() {
+    const downloads = byId("firmware-downloads");
+    const downloadLink = byId("firmware-download-link").content.firstElementChild;
+    downloads.replaceChildren();
+    for (const file of downloadFiles) {
+      const row = document.createElement("li");
+      const link = downloadLink.cloneNode(true);
+      link.href = proxyPrefix + file.url;
+      link.querySelector("span").textContent = file.name;
+      row.append(link);
+      downloads.append(row);
+    }
+    downloads.hidden = !downloads.children.length;
+  }
+
+  window.addEventListener("firmware-proxy-changed", (event) => {
+    proxyPrefix = event.detail;
+    renderDownloads();
+  });
+
   function render(data) {
     const local = data.installed || {};
     byId("firmware-local-version").textContent = local.version || "未知";
@@ -35,23 +58,14 @@ if (window.location.pathname === "/firmware") {
     candidateBox.hidden = !candidate;
     candidateBox.dataset.otaVersion = data.error || report?.state !== "available" || !candidate?.ota ? "" : candidate.version;
     candidateBox.dispatchEvent(new Event("firmware-candidate-changed"));
+    downloadFiles = candidate?.downloads || [];
+    renderDownloads();
     if (!candidate) return;
     const release = byId("firmware-release");
     release.href = candidate.url;
-    release.textContent = candidate.version;
-    const size = candidate.bytes ? " · " + new Intl.NumberFormat("zh-CN", {maximumFractionDigits: 2}).format(candidate.bytes / (1024 ** 3)) + " GiB" : "";
+    byId("firmware-release-name").textContent = candidate.version;
+    const size = candidate.bytes ? " · " + formatByteSize(candidate.bytes) : "";
     byId("firmware-release-meta").textContent = showTime(candidate.published) + size + (candidate.parts ? " · " + candidate.parts + " 个分卷" : "");
-    const downloads = byId("firmware-downloads");
-    downloads.replaceChildren();
-    for (const file of candidate.downloads || []) {
-      const row = document.createElement("li");
-      const link = document.createElement("a");
-      link.href = file.url;
-      link.textContent = file.name;
-      row.append(link);
-      downloads.append(row);
-    }
-    downloads.hidden = !downloads.children.length;
     const notes = byId("firmware-release-notes");
     notes.hidden = !candidate.notes;
     notes.textContent = candidate.notes || "";

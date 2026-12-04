@@ -18,6 +18,9 @@ Ubuntu 和 Armbian 的首发固件都采用 `rockchip-gpt-directory-ota-v2`。�
 
 使用管理员密码登录，在「固件更新」点「检查更新」。页面按本机发行版、板型和布局匹配正式 Release。发现兼容的 OTA 版本后，检查升级空间，下载或续传，再确认安装并重启。候选系统确认后会释放旧部署占用。确认失败时，设备回到上一版，可重新打开工作台查看结果。
 
+- 「数据与存储 → 空间占用」显示实际 eMMC 容量和 GPT 分区占比。横条下列出容量与比例，另列共享 ext4 的可用空间、系统部署、用户数据与 OTA 暂存。
+- 「更新连接设置」允许保存 ghproxy HTTPS 前缀。留空直连 GitHub；填写后，设备检查正式发布、读取清单和下载分卷时按 `前缀/原始 GitHub URL` 请求。页面的固件资产下载链接也采用该前缀。设置保留在 `/userdata`，恢复出厂后回到直连。请选择信任且支持 GitHub API 和资产 Range 请求的代理。
+
 ## 验收构建与正式发布
 
 1. 在 `main` 手动运行两种固件的工作流，保留 `publish=false`。同一天用 `validation_sequence=0` 生成 USB 基线，用 `validation_sequence=1` 生成更高版本。两次构建均从 Actions 下载产物。

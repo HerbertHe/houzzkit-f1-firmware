@@ -27,7 +27,7 @@ const (
 
 var workspacePage = template.Must(template.ParseFS(assets, "web/workspace.html"))
 
-// Read only the port and security entrance needed to build the login URL. The official
+// Read only the network settings needed to build the login URL. The official
 // user-info command can also print the initial password.
 const panelSettingsQuery = `
 import json
@@ -37,14 +37,14 @@ import sys
 
 with sqlite3.connect(Path(sys.argv[1]).as_uri() + "?mode=ro", uri=True, timeout=1) as db:
     rows = db.execute(
-        "SELECT key, value FROM settings WHERE key IN (?, ?)",
-        ("ServerPort", "SecurityEntrance"),
+        "SELECT key, value FROM settings WHERE key IN (?, ?, ?)",
+        ("ServerPort", "SecurityEntrance", "SSL"),
     )
     print(json.dumps(dict(rows)))
 `
 
 type panelSettings struct {
-	ServerPort, SecurityEntrance string
+	ServerPort, SecurityEntrance, SSL string
 }
 
 func panelInstalled() bool {
@@ -116,7 +116,7 @@ func getPanelSettings(r *http.Request) (panelSettings, error) {
 	return settings, err
 }
 
-func (settings panelSettings) loginURL(scheme, host string, workbenchPort int) string {
+func (settings panelSettings) loginURL(host string, workbenchPort int) string {
 	port, err := strconv.ParseUint(settings.ServerPort, 10, 16)
 	if err != nil || port == 0 || int(port) == workbenchPort {
 		return ""
@@ -125,6 +125,10 @@ func (settings panelSettings) loginURL(scheme, host string, workbenchPort int) s
 	// The official installer accepts a single path segment.
 	if entrance == "." || entrance == ".." || strings.ContainsAny(entrance, "/\\\r\n") {
 		return ""
+	}
+	scheme := "http"
+	if strings.EqualFold(settings.SSL, "enable") {
+		scheme = "https"
 	}
 	address := url.URL{
 		Scheme: scheme,
@@ -141,12 +145,8 @@ func servePanelLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	settings, err := getPanelSettings(r)
 	if err == nil {
-		scheme := "https"
-		if r.TLS == nil {
-			scheme = "http"
-		}
 		local := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
-		if target := settings.loginURL(scheme, requestHost(r, r.Host), local.Port); target != "" {
+		if target := settings.loginURL(requestHost(r, r.Host), local.Port); target != "" {
 			http.Redirect(w, r, target, http.StatusFound)
 			return
 		}

@@ -149,3 +149,60 @@ func TestCheckOTAReleaseRejectsUnpublishedAndOlderVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestReleaseProxyKeepsOriginalURLHeadersAndRedirects(t *testing.T) {
+	client, err := NewProxyClient("https://proxy.example/mirror")
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := client.Transport.(releaseProxyTransport)
+	var requests []string
+	transport.base = transportFunc(func(r *http.Request) (*http.Response, error) {
+		requests = append(requests, r.URL.String())
+		switch len(requests) {
+		case 1:
+			if !strings.HasSuffix(r.URL.String(), "/repos/test/releases?page=2") || r.Header.Get("Accept") == "" {
+				t.Fatal("proxy request lost its query or headers")
+			}
+			return response(200, map[string]string{}), nil
+		case 2:
+			if r.Header.Get("Range") != "bytes=128-" {
+				t.Fatal("proxy request lost its download range")
+			}
+			res := response(302, nil)
+			res.Header.Set("Location", "/cached/asset")
+			return res, nil
+		default:
+			return response(206, nil), nil
+		}
+	})
+	client.Transport = transport
+	var metadata map[string]string
+	if _, err := getJSON(context.Background(), client, "https://api.github.com/repos/test/releases?page=2", 4096, &metadata); err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodGet, "https://github.com/test/asset", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Range", "bytes=128-")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if len(requests) != 3 || requests[0] != "https://proxy.example/mirror/https://api.github.com/repos/test/releases?page=2" ||
+		requests[1] != "https://proxy.example/mirror/https://github.com/test/asset" ||
+		requests[2] != "https://proxy.example/cached/asset" {
+		t.Fatalf("unexpected proxy URLs: %v", requests)
+	}
+	direct, err := NewProxyClient("")
+	if err != nil || direct.Transport != nil {
+		t.Fatal("empty settings must use direct requests")
+	}
+	for _, invalid := range []string{"http://proxy.example", "https://user:secret@proxy.example", "https://proxy.example/?url=", "https://proxy.example/#fragment"} {
+		if _, err := NormalizeProxyPrefix(invalid); err == nil {
+			t.Errorf("accepted invalid proxy: %q", invalid)
+		}
+	}
+}

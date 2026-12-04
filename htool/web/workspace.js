@@ -31,6 +31,19 @@ document.addEventListener("keydown", (event) => {
   menuToggle.focus();
 });
 
+const byteUnits = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+const byteFormatter = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1});
+
+function formatByteSize(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return "—";
+  let unit = 0;
+  while (bytes >= 1024 && unit < byteUnits.length - 1) {
+    bytes /= 1024;
+    unit++;
+  }
+  return byteFormatter.format(bytes) + " " + byteUnits[unit];
+}
+
 async function loadDevice() {
   try {
     const response = await fetch("/api/v1/workbench");

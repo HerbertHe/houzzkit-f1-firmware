@@ -145,8 +145,7 @@
       const done = Math.min(progress.bytes || 0, progress.total);
       otaProgressMeter.max = progress.total;
       otaProgressMeter.value = done;
-      otaProgressCount.textContent = (done / 1048576).toFixed(1) + " / " +
-        (progress.total / 1048576).toFixed(1) + " MiB";
+      otaProgressCount.textContent = formatByteSize(done) + " / " + formatByteSize(progress.total);
     }
     if (!same) otaListener(progress, active);
   }
@@ -211,22 +210,35 @@
     let panelNotice = "";
     const panelStatus = byId("ota-panel-status");
     const retryPanel = byId("ota-retry-panel");
-    const usageButton = byId("ota-usage-refresh");
-    const usage = byId("ota-usage");
     const aptNotice = byId("ota-manual-packages");
-    const mib = (bytes) => (bytes / 1048576).toFixed(1) + " MiB";
-    usageButton.addEventListener("click", async () => {
-      usageButton.disabled = true;
-      usage.hidden = false;
-      usage.textContent = "正在统计空间…";
+    const proxyForm = byId("firmware-proxy");
+    const proxyInput = byId("firmware-proxy-prefix");
+    const proxySave = byId("firmware-proxy-save");
+    const proxyStatus = byId("firmware-proxy-status");
+    let proxyLoaded = false;
+    function applyProxy(prefix) {
+      proxyInput.value = prefix;
+      window.dispatchEvent(new CustomEvent("firmware-proxy-changed", {detail: prefix}));
+    }
+
+    proxyForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      proxySave.disabled = true;
+      proxyStatus.textContent = "";
       try {
-        const data = await request(root + "?usage=1");
-        usage.textContent = "可用 " + mib(data.free) + " · 系统部署 " + mib(data.deployments) +
-          " · 用户数据 " + mib(data.userdata) + " · OTA 暂存 " + mib(data.stage);
+        const secret = await authorize("修改固件更新使用的连接。");
+        if (!secret) return;
+        const saved = await request(root + "/proxy", {
+          method: "POST",
+          headers: {"Content-Type": "application/json", "X-Htool-Password": encodeURIComponent(secret)},
+          body: JSON.stringify({prefix: proxyInput.value.trim()})
+        });
+        applyProxy(saved.prefix);
+        proxyStatus.textContent = saved.prefix ? "已保存 ghproxy。" : "已恢复直连。";
       } catch (error) {
-        usage.textContent = error.message;
+        proxyStatus.textContent = error.message;
       } finally {
-        usageButton.disabled = false;
+        proxySave.disabled = false;
       }
     });
 
@@ -308,8 +320,13 @@
     });
     function loadOTAStatus() {
       return request(root).then((result) => {
+        if (!proxyLoaded) {
+          applyProxy(result.proxyPrefix || "");
+          proxyStatus.textContent = result.proxyError || "";
+          proxySave.disabled = false;
+          proxyLoaded = true;
+        }
         provisioned = result.provisioned;
-        usageButton.hidden = !result.directory;
         const packages = result.manualPackages || [];
         aptNotice.hidden = !packages.length && !result.manualPackagesUnavailable;
         aptNotice.textContent = result.manualPackagesUnavailable ?
@@ -372,6 +389,71 @@
   }
   connectOTA();
   if (here === "/storage") {
+    const usageButton = byId("storage-usage-refresh");
+    const usage = byId("storage-usage");
+    const usageStatus = byId("storage-usage-status");
+    const percent = new Intl.NumberFormat(undefined, {style: "percent", maximumFractionDigits: 1});
+    const partitionLabels = {
+      uboot: "引导程序", boot: "启动分区", recovery: "恢复分区", rootfs: "共享 ext4",
+      backup: "备用分区", misc: "启动标记", "ota-control": "OTA 控制"
+    };
+
+    function usageRow(list, label, value, share) {
+      const row = document.createElement("div");
+      const name = document.createElement("dt");
+      const size = document.createElement("dd");
+      name.textContent = label;
+      size.textContent = formatByteSize(value);
+      if (share !== undefined) {
+        const dot = document.createElement("span");
+        name.prepend(dot);
+        const fraction = document.createElement("span");
+        fraction.className = "emmc-percent";
+        fraction.textContent = share > 0 && share < .001 ? "<0.1%" : percent.format(share);
+        size.append(fraction);
+      }
+      row.append(name, size);
+      list.append(row);
+    }
+
+    function renderUsage(data) {
+      const bar = byId("storage-emmc-bar");
+      const partitions = byId("storage-emmc-partitions");
+      const ext4 = byId("storage-ext4-usage");
+      bar.replaceChildren();
+      partitions.replaceChildren();
+      ext4.replaceChildren();
+      byId("storage-emmc-capacity").textContent = formatByteSize(data.emmc.bytes);
+      for (const part of data.emmc.partitions) {
+        const segment = document.createElement("span");
+        segment.style.flexGrow = part.bytes / data.emmc.bytes;
+        bar.append(segment);
+        usageRow(partitions, partitionLabels[part.name] || part.name, part.bytes, part.bytes / data.emmc.bytes);
+      }
+      for (const [label, bytes] of [["可用", data.free], ["系统部署", data.deployments],
+        ["用户数据", data.userdata], ["OTA 暂存", data.stage]]) {
+        usageRow(ext4, label, bytes);
+      }
+    }
+
+    async function loadUsage() {
+      usageButton.disabled = true;
+      usageStatus.hidden = false;
+      usageStatus.textContent = "正在统计空间…";
+      try {
+        renderUsage(await request("/api/v1/storage/usage"));
+        usage.hidden = false;
+        usageStatus.hidden = true;
+      } catch (error) {
+        usageStatus.textContent = error.message;
+      } finally {
+        usageButton.disabled = false;
+      }
+    }
+
+    usageButton.addEventListener("click", loadUsage);
+    loadUsage();
+
     let uploaded = "";
     let restoreConfirmation = "";
     const profile = () => encodeURIComponent(byId("backup-profile").value);

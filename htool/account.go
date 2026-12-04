@@ -104,6 +104,10 @@ func readJournal(path string) (journal, error) {
 }
 
 func atomicWrite(path string, data []byte) error {
+	return atomicWriteMode(path, data, 0600)
+}
+
+func atomicWriteMode(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	file, err := os.CreateTemp(dir, ".htool-")
 	if err != nil {
@@ -111,9 +115,10 @@ func atomicWrite(path string, data []byte) error {
 	}
 	defer os.Remove(file.Name())
 	_, writeErr := file.Write(data)
+	modeErr := file.Chmod(mode)
 	syncErr := file.Sync()
 	closeErr := file.Close()
-	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {
+	if err := errors.Join(writeErr, modeErr, syncErr, closeErr); err != nil {
 		return err
 	}
 	if err := os.Rename(file.Name(), path); err != nil {

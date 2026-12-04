@@ -289,8 +289,6 @@ func stageDevice(m otabundle.Manifest, raw []byte, checkSpace func(uint64) error
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 	defer cancel()
-	client := fwcheck.NewClient()
-	client.Timeout = 0 // The complete download is bounded by ctx, not by the metadata timeout.
 	var nextReport time.Time
 	progress := func(written uint64) {
 		now := time.Now()
@@ -302,6 +300,11 @@ func stageDevice(m otabundle.Manifest, raw []byte, checkSpace func(uint64) error
 	verifying := func() { reportOTA(m.Version, "verifying", m.DownloadBytes, m.DownloadBytes) }
 	var err error
 	if source == nil {
+		client, clientErr := fwcheck.NewDeviceClient()
+		if clientErr != nil {
+			return clientErr
+		}
+		client.Timeout = 0 // The complete download is bounded by ctx.
 		err = downloadAssets(ctx, client, stagingPath, m, checkSpace, progress, verifying)
 	} else {
 		err = stageAssets(stagingPath, m, checkSpace, progress, verifying, source)

@@ -32,11 +32,12 @@ type firmwareQuery struct {
 }
 
 type firmwareChecker struct {
-	mu     sync.Mutex
-	active chan struct{}
-	status firmwareStatus
-	client *http.Client
-	cache  string
+	mu        sync.Mutex
+	active    chan struct{}
+	status    firmwareStatus
+	client    *http.Client
+	lastProxy string
+	cache     string
 }
 
 func (f *firmwareChecker) snapshotLocked() firmwareStatus {
@@ -57,7 +58,14 @@ func (f *firmwareChecker) query(refresh bool) firmwareStatus {
 		<-active
 		return f.query(false)
 	}
-	if f.status.AttemptedAt != nil {
+	prefix, err := fwcheck.ReadProxyPrefix()
+	if err != nil {
+		status := f.snapshotLocked()
+		status.Error = "无法读取 ghproxy 设置"
+		f.mu.Unlock()
+		return status
+	}
+	if f.status.AttemptedAt != nil && f.lastProxy == prefix {
 		elapsed := time.Since(*f.status.AttemptedAt)
 		if elapsed >= 0 && elapsed < 30*time.Second {
 			status := f.snapshotLocked()
@@ -72,9 +80,17 @@ func (f *firmwareChecker) query(refresh bool) firmwareStatus {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 23*time.Second)
 	defer cancel()
-	report, err := fwcheck.Check(ctx, f.client, installed)
+	client := f.client
+	if prefix != "" {
+		client, err = fwcheck.NewProxyClient(prefix)
+	}
+	var report fwcheck.Report
+	if err == nil {
+		report, err = fwcheck.Check(ctx, client, installed)
+	}
 
 	f.mu.Lock()
+	f.lastProxy = prefix
 	f.status.AttemptedAt = &started
 	if err == nil {
 		checked := time.Now().UTC()

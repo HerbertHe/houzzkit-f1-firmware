@@ -42,10 +42,32 @@ type mountSample struct {
 }
 
 type networkPort struct {
-	Name      string   `json:"name"`
-	State     string   `json:"state"`
-	Speed     int      `json:"speed,omitempty"`
-	Addresses []string `json:"addresses"`
+	Name      string        `json:"name"`
+	State     string        `json:"state"`
+	Speed     int           `json:"speed,omitempty"` // Negotiated link speed in Mb/s.
+	Addresses []string      `json:"addresses"`
+	Traffic   *networkRates `json:"traffic,omitempty"`
+}
+
+type networkRates struct {
+	RxBytesPerSecond float64 `json:"rxBytesPerSecond"`
+	TxBytesPerSecond float64 `json:"txBytesPerSecond"`
+}
+
+type networkCounters struct {
+	name string
+	at   time.Time
+	rx   uint64
+	tx   uint64
+}
+
+func (before networkCounters) rates(after networkCounters) *networkRates {
+	elapsed := after.at.Sub(before.at).Seconds()
+	if before.at.IsZero() || before.name != after.name || elapsed <= 0 ||
+		after.rx < before.rx || after.tx < before.tx {
+		return nil
+	}
+	return &networkRates{float64(after.rx-before.rx) / elapsed, float64(after.tx-before.tx) / elapsed}
 }
 
 type cpuTicks struct{ total, idle uint64 }
@@ -81,9 +103,10 @@ func (last cpuTicks) usage(now cpuTicks) *float64 {
 }
 
 type hardwareSampler struct {
-	mu   sync.Mutex
-	last cpuTicks
-	data *hardwareSnapshot
+	mu          sync.Mutex
+	last        cpuTicks
+	netCounters map[int]networkCounters
+	data        *hardwareSnapshot
 }
 
 func (s *hardwareSampler) sample() *hardwareSnapshot {
@@ -96,7 +119,8 @@ func (s *hardwareSampler) sample() *hardwareSnapshot {
 	ticks := parseCPUTicks(line)
 	now := &hardwareSnapshot{Checked: time.Now(), CPU: s.last.usage(ticks),
 		SOC: socTemperature(), Memory: memorySnapshot(), Disks: diskSnapshot(),
-		Mounts: mountSnapshot(), Network: networkSnapshot()}
+		Mounts: mountSnapshot()}
+	now.Network, s.netCounters = networkSnapshot(s.netCounters)
 	s.last, s.data = ticks, now
 	return now
 }
@@ -187,12 +211,19 @@ func mountSnapshot() []mountSample {
 	return result
 }
 
-func networkSnapshot() []networkPort {
+func networkSnapshot(previous map[int]networkCounters) ([]networkPort, map[int]networkCounters) {
 	interfaces, _ := net.Interfaces()
 	var result []networkPort
+	current := make(map[int]networkCounters)
 	for _, iface := range interfaces {
 		path := filepath.Join("/sys/class/net", iface.Name)
-		if _, err := os.Stat(filepath.Join(path, "device")); err != nil {
+		if _, err := os.Stat(filepath.Join(path, "device")); err != nil ||
+			textFile(filepath.Join(path, "type"), 16) != "1" {
+			continue
+		}
+		_, wireless := os.Stat(filepath.Join(path, "wireless"))
+		_, wifiPHY := os.Stat(filepath.Join(path, "phy80211"))
+		if wireless == nil || wifiPHY == nil {
 			continue
 		}
 		p := networkPort{Name: iface.Name, State: "unknown"}
@@ -201,6 +232,14 @@ func networkSnapshot() []networkPort {
 			p.State = "up"
 			p.Speed, _ = strconv.Atoi(textFile(filepath.Join(path, "speed"), 32))
 			p.Speed = max(p.Speed, 0)
+			stats := filepath.Join(path, "statistics")
+			rx, rxErr := strconv.ParseUint(textFile(filepath.Join(stats, "rx_bytes"), 32), 10, 64)
+			tx, txErr := strconv.ParseUint(textFile(filepath.Join(stats, "tx_bytes"), 32), 10, 64)
+			if rxErr == nil && txErr == nil {
+				sample := networkCounters{iface.Name, time.Now(), rx, tx}
+				p.Traffic = previous[iface.Index].rates(sample)
+				current[iface.Index] = sample
+			}
 		case "0":
 			p.State = "down"
 		}
@@ -210,5 +249,5 @@ func networkSnapshot() []networkPort {
 		}
 		result = append(result, p)
 	}
-	return result
+	return result, current
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/fwcheck"
 	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/otarecovery"
 )
 
@@ -36,7 +37,36 @@ func readOTAStatus(path string, dst any) {
 	}
 }
 
+func (m *maintenance) saveFirmwareProxy(w http.ResponseWriter, r *http.Request) {
+	var settings struct {
+		Prefix string `json:"prefix"`
+	}
+	if !readJSON(w, r, &settings) {
+		return
+	}
+	prefix, err := fwcheck.NormalizeProxyPrefix(settings.Prefix)
+	if err != nil {
+		writeResult(w, result{Code: http.StatusBadRequest, Error: err.Error()})
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.otaDownload != "" {
+		maintenanceError(w, errors.New("固件正在下载，请稍后再修改 ghproxy"))
+		return
+	}
+	if err := atomicWriteMode(fwcheck.ProxySettingsPath, []byte(prefix+"\n"), 0644); err != nil {
+		maintenanceError(w, err)
+		return
+	}
+	maintenanceJSON(w, map[string]string{"prefix": prefix})
+}
+
 func (m *maintenance) firmwareOTA(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/api/v1/firmware/ota/proxy" {
+		m.saveFirmwareProxy(w, r)
+		return
+	}
 	if r.URL.Path == "/api/v1/firmware/ota" {
 		var staged struct{ Version string }
 		var last struct {
@@ -47,14 +77,7 @@ func (m *maintenance) firmwareOTA(w http.ResponseWriter, r *http.Request) {
 		provisioned := otaProvisioned()
 		directory := readFirmwareMetadata().Layout == "rockchip-gpt-directory-ota-v2"
 		if directory && r.URL.Query().Get("usage") == "1" {
-			ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
-			defer cancel()
-			usage, err := directoryStorageUsage(ctx)
-			if err != nil {
-				maintenanceError(w, err)
-				return
-			}
-			maintenanceJSON(w, usage)
+			serveDirectoryStorageUsage(w, r)
 			return
 		}
 		pending := false
@@ -82,6 +105,11 @@ func (m *maintenance) firmwareOTA(w http.ResponseWriter, r *http.Request) {
 		}
 		reply := map[string]any{"provisioned": provisioned, "stagedVersion": staged.Version, "pending": pending,
 			"last": last, "panel": panel, "panelLast": panelLast, "retryPanel": retryPanel, "directory": directory}
+		prefix, err := fwcheck.ReadProxyPrefix()
+		reply["proxyPrefix"] = prefix
+		if err != nil {
+			reply["proxyError"] = "无法读取 ghproxy 设置"
+		}
 		if directory && staged.Version != "" {
 			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 			packages, err := directoryUserPackages(ctx)

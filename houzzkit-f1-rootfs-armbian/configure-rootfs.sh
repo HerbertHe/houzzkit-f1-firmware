@@ -7,14 +7,14 @@ version=$3
 root_partuuid=$4
 ubuntu_udev_rules=$(dirname "$(realpath "$0")")/../houzzkit-f1-rootfs-ubuntu/ubuntu-rootfs/etc/udev/rules.d
 readelf -h "$rootfs/usr/lib/systemd/systemd" | grep 'AArch64' >/dev/null
-for package in acl avahi-daemon docker.io docker-compose-v2 iproute2 openssh-server python3 systemd-resolved wpasupplicant; do
+for package in acl avahi-daemon bluez docker.io docker-compose-v2 iproute2 ntfs-3g openssh-server python3 systemd-resolved udisks2 wpasupplicant; do
   [[ "$(dpkg-query --admindir="$rootfs/var/lib/dpkg" -W -f='${Status}' "$package")" == 'install ok installed' ]]
 done
 
 install -d "$rootfs/usr/lib/firmware" "$rootfs/etc/systemd/network" \
   "$rootfs/etc/ssh/sshd_config.d" \
   "$rootfs/etc/docker" "$rootfs/etc/sysctl.d" "$rootfs/etc/udev/rules.d"
-# Share serial permissions and the fixed Zigbee alias with Ubuntu.
+# Share serial permissions with Ubuntu.
 install -m 0644 "$ubuntu_udev_rules/51-tty.rules" "$ubuntu_udev_rules/51-ttyusb.rules" \
   "$rootfs/etc/udev/rules.d/"
 rsync -a "$firmware/" "$rootfs/usr/lib/firmware/"

@@ -44,6 +44,39 @@ function formatByteSize(bytes) {
   return byteFormatter.format(bytes) + " " + byteUnits[unit];
 }
 
+const storageCapacityPercent = new Intl.NumberFormat(undefined, {style: "percent", maximumFractionDigits: 1});
+
+function appendStorageCapacityRow(list, label, value, share) {
+  const row = document.createElement("div");
+  const name = document.createElement("dt");
+  const size = document.createElement("dd");
+  name.textContent = label;
+  size.textContent = formatByteSize(value);
+  if (share !== undefined) {
+    const dot = document.createElement("span");
+    name.prepend(dot);
+    const fraction = document.createElement("span");
+    fraction.className = "emmc-percent";
+    fraction.textContent = share > 0 && share < .001 ? "<0.1%" : storageCapacityPercent.format(share);
+    size.append(fraction);
+  }
+  row.append(name, size);
+  list.append(row);
+}
+
+function renderStorageCapacity(bar, legend, total, parts, label = (name) => name) {
+  bar.replaceChildren();
+  legend.replaceChildren();
+  if (!(total > 0)) return;
+  for (const part of parts) {
+    const share = part.bytes / total;
+    const segment = document.createElement("span");
+    segment.style.flexGrow = share;
+    bar.append(segment);
+    appendStorageCapacityRow(legend, label(part.name), part.bytes, share);
+  }
+}
+
 async function loadDevice() {
   try {
     const response = await fetch("/api/v1/workbench");

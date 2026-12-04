@@ -11,6 +11,7 @@
   <script src="/wifi.js" defer></script>
   <script src="/serial.js" defer></script>
   <script src="/maintenance.js" defer></script>
+  <script src="/removable.js" defer></script>
   <script src="/firmware.js" defer></script>
 </head>
 <body class="workbench">
@@ -25,14 +26,14 @@
       <div class="nav-group">
         <span class="nav-title">设备</span>
         <a href="/"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#activity"></use></svg>硬件状态</a>
-        <a href="/hardware/serial"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#usb"></use></svg>串口助手</a>
+        <a href="/hardware/serial"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#serial-terminal"></use></svg>串口助手</a>
         <a href="/hardware/boot-checks"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#list-checks"></use></svg>启动检查</a>
       </div>
       <div class="nav-group">
         <span class="nav-title">应用与数据</span>
         <a href="/network"><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#network"></use></svg>网络</a>
         <a href="/storage"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#database"></use></svg>数据与存储</a>
-        <a href="/apps"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#panels-top-left"></use></svg>容器状态</a>
+        <a href="/apps"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#container"></use></svg>容器状态</a>
         {{if .PanelInstalled}}
         <a class="external-menu external-link" href="/1panel" target="_blank" rel="noopener noreferrer" aria-label="在新标签打开 1Panel" title="在新标签打开">
           <svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#panels-top-left"></use></svg>
@@ -237,16 +238,11 @@ devices:
       <section data-route="/storage" hidden>
         <h1>数据与存储</h1>
         <article class="account">
-          <div class="card-heading">
-            <h2><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#hard-drive"></use></svg>空间占用</h2>
-            <button type="button" id="storage-usage-refresh" class="icon-button" title="刷新空间占用" aria-label="刷新空间占用">
-              <svg class="action-icon" aria-hidden="true"><use href="/icons.svg#refresh-cw"></use></svg>
-            </button>
-          </div>
+          <h2><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#hard-drive"></use></svg>空间占用</h2>
           <p id="storage-usage-status" class="note" role="status">正在统计空间…</p>
           <div id="storage-usage" class="emmc-usage" hidden>
             <div class="emmc-usage-heading">
-              <h3><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#hard-drive"></use></svg>eMMC</h3>
+              <h3><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#emmc-chip"></use></svg>eMMC</h3>
               <strong id="storage-emmc-capacity"></strong>
             </div>
             <div id="storage-emmc-bar" class="emmc-bar" aria-hidden="true"></div>
@@ -254,6 +250,16 @@ devices:
             <h3>共享 ext4 占用</h3>
             <dl id="storage-ext4-usage" class="emmc-legend"></dl>
           </div>
+          <footer class="storage-footer">
+            <button type="button" id="storage-usage-refresh" class="action-button storage-action">
+              <svg class="action-icon" aria-hidden="true"><use href="/icons.svg#refresh-cw"></use></svg>刷新
+            </button>
+          </footer>
+        </article>
+        <article class="account">
+          <h2><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#usb"></use></svg>外部存储</h2>
+          <p id="removable-status" class="note" role="status">正在读取可移动存储…</p>
+          <div id="removable-disks" class="removable-disks"></div>
         </article>
         <article class="account">
           <h2><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#download"></use></svg>备份</h2>
@@ -306,7 +312,7 @@ devices:
         <template id="container-card">
           <article class="account container-card">
             <div class="container-heading">
-              <svg class="action-icon" aria-hidden="true"><use href="/icons.svg#panels-top-left"></use></svg>
+              <svg class="action-icon" aria-hidden="true"><use href="/icons.svg#container"></use></svg>
               <h2></h2>
               <span class="container-state"></span>
             </div>

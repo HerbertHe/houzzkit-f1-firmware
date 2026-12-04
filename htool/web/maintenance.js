@@ -395,47 +395,21 @@ function authorizeMaintenance(description) {
     const usageButton = byId("storage-usage-refresh");
     const usage = byId("storage-usage");
     const usageStatus = byId("storage-usage-status");
-    const percent = new Intl.NumberFormat(undefined, {style: "percent", maximumFractionDigits: 1});
     const partitionLabels = {
       uboot: "引导程序", boot: "启动分区", recovery: "恢复分区", rootfs: "共享 ext4",
       backup: "备用分区", misc: "启动标记", "ota-control": "OTA 控制"
     };
 
-    function usageRow(list, label, value, share) {
-      const row = document.createElement("div");
-      const name = document.createElement("dt");
-      const size = document.createElement("dd");
-      name.textContent = label;
-      size.textContent = formatByteSize(value);
-      if (share !== undefined) {
-        const dot = document.createElement("span");
-        name.prepend(dot);
-        const fraction = document.createElement("span");
-        fraction.className = "emmc-percent";
-        fraction.textContent = share > 0 && share < .001 ? "<0.1%" : percent.format(share);
-        size.append(fraction);
-      }
-      row.append(name, size);
-      list.append(row);
-    }
-
     function renderUsage(data) {
       const bar = byId("storage-emmc-bar");
       const partitions = byId("storage-emmc-partitions");
       const ext4 = byId("storage-ext4-usage");
-      bar.replaceChildren();
-      partitions.replaceChildren();
       ext4.replaceChildren();
       byId("storage-emmc-capacity").textContent = formatByteSize(data.emmc.bytes);
-      for (const part of data.emmc.partitions) {
-        const segment = document.createElement("span");
-        segment.style.flexGrow = part.bytes / data.emmc.bytes;
-        bar.append(segment);
-        usageRow(partitions, partitionLabels[part.name] || part.name, part.bytes, part.bytes / data.emmc.bytes);
-      }
+      renderStorageCapacity(bar, partitions, data.emmc.bytes, data.emmc.partitions, (name) => partitionLabels[name] || name);
       for (const [label, bytes] of [["可用", data.free], ["系统部署", data.deployments],
         ["用户数据", data.userdata], ["OTA 暂存", data.stage]]) {
-        usageRow(ext4, label, bytes);
+        appendStorageCapacityRow(ext4, label, bytes);
       }
     }
 

@@ -39,7 +39,7 @@ func (h webHandler) workspaceSocket(w http.ResponseWriter, r *http.Request, host
 	}
 	topic := r.URL.Query().Get("topic")
 	switch topic {
-	case "hardware", "tasks", "containers", "network":
+	case "hardware", "tasks", "containers", "network", "removable":
 	default:
 		writeResult(w, result{Code: 400, Error: "未知的工作台数据类型。"})
 		return
@@ -127,6 +127,9 @@ func workspaceSnapshot(ctx context.Context, topic, session string) (json.RawMess
 	}
 	if topic == "network" {
 		path, message = "/api/v1/network", "网络状态暂时无法读取。"
+	}
+	if topic == "removable" {
+		path, message = "/api/v1/storage/removable", "可移动存储暂时无法读取。"
 	}
 	ctx, cancel := context.WithTimeout(ctx, 7*time.Second)
 	defer cancel()

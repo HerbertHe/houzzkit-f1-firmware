@@ -164,16 +164,30 @@ kernel_release=$(cat "$sdk/kernel/include/config/kernel.release")
 grep -qx 'CONFIG_RTL88x2CE=y' "$sdk/kernel/.config" || fail "Missing built-in RTL8822CE driver"
 [[ "$kernel_release" =~ ^[0-9][A-Za-z0-9._+-]*$ ]] || fail "Invalid BSP kernel release"
 
+modules="$sdk/kernel/extboot/lib/modules/$kernel_release"
+bluetooth_module="kernel/drivers/bluetooth/rtk_btusb.ko"
+grep -qx 'CONFIG_BT_HCIBTUSB_RTLBTUSB=m' "$sdk/kernel/.config" || fail "Missing BSP Realtek Bluetooth module"
+require_file "$modules/$bluetooth_module"
 if [[ "$flavor" == armbian ]]; then
-  modules="$sdk/kernel/extboot/lib/modules/$kernel_release"
   require_file "$modules/modules.order"
   sudo install -d "$rootfs_tree/usr/lib/modules/$kernel_release"
   sudo rsync -a --exclude=build --exclude=source "$modules/" "$rootfs_tree/usr/lib/modules/$kernel_release/"
-  sudo depmod -b "$rootfs_tree" "$kernel_release"
   for feature in MEMCG SWAP ZRAM CRYPTO_LZ4; do
     grep -qx "CONFIG_$feature=y" "$sdk/kernel/.config" || fail "Missing Armbian kernel feature: $feature"
   done
 fi
+
+# Use the driver from this kernel build in both root filesystems.
+sudo install -D -m 0644 "$modules/$bluetooth_module" "$rootfs_tree/usr/lib/modules/$kernel_release/$bluetooth_module"
+for metadata in modules.builtin modules.builtin.modinfo; do
+  require_file "$modules/$metadata"
+  sudo install -m 0644 "$modules/$metadata" "$rootfs_tree/usr/lib/modules/$kernel_release/$metadata"
+done
+for blob in rtl8822cu_fw rtl8822cu_config; do
+  source="$sdk/external/rkwifibt/firmware/realtek/RTL8822CE/$blob"
+  require_file "$source"
+  sudo install -D -m 0644 "$source" "$rootfs_tree/usr/lib/firmware/$blob"
+done
 
 printf 'firmware: flavor=%s stage=configure-apt\n' "$flavor"
 sudo bash "$PWD/.github/scripts/configure-apt-sources.sh" "$rootfs_tree" "$flavor"
@@ -184,6 +198,16 @@ if [[ "$flavor" == ubuntu ]]; then
   sudo systemctl --root="$rootfs_tree" add-wants multi-user.target systemd-networkd.service
   sudo systemctl --root="$rootfs_tree" enable systemd-resolved.service
 fi
+
+# The Ubuntu snapshot also ships a generic btusb module for a different kernel setup.
+sudo install -D -m 0644 "$PWD/htool/systemd/50-houzzkit-bluetooth.conf" \
+  "$rootfs_tree/usr/lib/modprobe.d/50-houzzkit-bluetooth.conf"
+if [[ -e "$rootfs_tree/usr/lib/systemd/system/brcm_patchram_plus.service" ]]; then
+  sudo rm -f -- "$rootfs_tree/etc/systemd/system/multi-user.target.wants/brcm_patchram_plus.service"
+fi
+sudo depmod -b "$rootfs_tree" "$kernel_release"
+grep -Eq '^alias usb:.* rtk_btusb$' "$rootfs_tree/usr/lib/modules/$kernel_release/modules.alias" ||
+  fail "Missing USB modalias entries for the board Bluetooth driver"
 
 # Pin the same firewall tools in both images after package installation.
 for tool in iptables ip6tables; do
@@ -232,7 +256,7 @@ sudo bash "$PWD/htool/install-rootfs.sh" "$rootfs_tree" \
   "$RUNNER_TEMP/htoold-arm64" "$RUNNER_TEMP/htoold-pam-arm64" fresh "$RUNNER_TEMP/htool-ota-arm64" "$storage_profile"
 
 # Verify runtime dependencies before sealing either rootfs.
-for executable in docker dockerd containerd findmnt lsblk getfacl ip ss python3 resolvectl zstd tar df du; do
+for executable in docker dockerd containerd findmnt lsblk getfacl ip ss python3 resolvectl udisksctl bluetoothctl zstd tar df du; do
   [[ -x "$rootfs_tree/usr/bin/$executable" ]] ||
     fail "Missing executable in $flavor rootfs: /usr/bin/$executable"
 done

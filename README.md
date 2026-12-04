@@ -158,7 +158,8 @@ HTTP 80 会跳转到 HTTPS 443，密码仅通过 HTTPS 提交。网页服务监�
 
 - 「硬件状态」在一张总览内显示网口、系统资源、存储和 Zigbee。已连接且取得地址的网口会显示 IP。Zigbee 使用固定串口 `/dev/ttyUSB0`，可按需展开设备详情和 Compose 硬件直通。
 - 「启动检查」保留最近三次完整记录。「容器状态」以卡片显示 Docker 容器，点「日志」在弹窗读取最近 200 行日志。
-- 「数据与存储」显示 eMMC 分区和占用，提供备份、还原、维护任务、清理旧副本及恢复出厂。「日志」提供查询、导出和清理受管记录。 [备份、还原与日志用法](docs/htool-backup-usage.md)
+- 「数据与存储」的「外部存储」用横条显示 TF 卡与 U 盘分区容量，支持按分区挂载和一键卸载整盘。该页面也显示 eMMC 分区和占用。两版共用板载蓝牙驱动、固件和 BlueZ。 [使用与验收](docs/removable-media.md)
+- 「数据与存储」还提供备份、还原、维护任务、清理旧副本及恢复出厂。「日志」提供查询、导出和清理受管记录。 [备份、还原与日志用法](docs/htool-backup-usage.md)
 - 「固件更新」提供「检查更新」「版本详情」及在线更新操作。 [目录式 OTA 使用与验收](docs/directory-ota.md)
 
 Ubuntu 和 Armbian 均预装 Docker 和 Compose v2，1Panel 由用户自行安装。开机时先检查 Zigbee 固定串口，再启动 Docker。串口缺失时，等待结束后 Docker 仍可启动。设备直通、自启和 1Panel 编排方法见 [Docker 硬件直通指南](docs/docker-hardware-passthrough.md)。

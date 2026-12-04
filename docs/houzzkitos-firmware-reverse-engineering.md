@@ -38,7 +38,7 @@ UART2 用于调试控制台，原版设备树将其交给 Rockchip FIQ 调试器
 - **内核和 udev。** 2.0.0 内核启用了 CH341、CP210x、FTDI 和 CDC ACM 等通用 USB 串口支持，未启用内核 IEEE 802.15.4。原版 `51-ttyusb.rules` 只设置通用串口权限。设备树中的 USB 节点是通用控制器，未提供 Zigbee 专用设备身份。
 - **版本差异。** 在 2024.1.1 和 2024.1.2 的初始应用库、已检查的启动配置及设备规则中，未发现同样的 Zigbee 专用配置流程或别名。
 
-本项目固定使用 `/dev/ttyUSB0`，并通过 udev 提供 `/dev/zigbee_dongle` 兼容已有容器编排。原厂写入的是预期节点，镜像静态检查无法确认有多个 USB 串口时的实机枚举次序。 [Docker 直通与核对方法](docker-hardware-passthrough.md)
+本项目固定使用 `/dev/ttyUSB0`。原厂写入的是预期节点，镜像静态检查无法确认有多个 USB 串口时的实机枚举次序。 [Docker 直通与核对方法](docker-hardware-passthrough.md)
 
 ## 可借鉴的工作台实时诊断
 
@@ -51,6 +51,12 @@ htool 已通过同源 WebSocket 接入实时状态。历史启动报告可以对
 原厂 `10-add-remove-storage.rules` 监听 USB、TF 和 NVMe 整盘事件，并通过 `storage-device-mount@.service` 通知工作台后台。另有 `11-add-remove-storage.rules` 处理分区，脚本将其挂到 `/media/<卷标>`。
 
 SSD 管理可沿用分层思路。先展示整盘是否存在、分区及文件系统、UUID、挂载和 Docker 是否正在使用。盘符只用于显示。初始化、挂载和 Docker 迁移沿用管理员确认与 UUID 校验，卷标可用于显示。同一页面可利用现有维护任务显示进度和失败原因。 [现有 SSD 适配方案](armbian-adaptation.md#4-阶段三可选-ssd-数据盘与迁移)
+
+## 仍有差异的功能
+
+- **可移动存储。** 两版保留 TF 和常用 USB 存储驱动。htool 的「数据与存储」展示 TF 卡和 U 盘，管理员可按需挂载和卸载。原厂按盘符和卷标挂载，可复用的是整盘与分区分别处理；挂载目标和安全卸载需要独立校验。
+- **USB OTG 角色。** 原厂有一个设置 PHY 角色与 GPIO0_A5 供电的脚本，检查过的开机目标里未发现其启用链接。两边都将相关控制器的 Linux 默认角色配置为 host。当前仅将 RockUSB 刷机和 Recovery 纳入发行流程，正常系统的角色切换与 USB Gadget 未作为工作台功能。
+- **原厂应用集成。** 原厂包含 Home Assistant ZHA 配网及其他智能家居集成模板。当前工作台提供硬件状态、直通和容器日志，设备配网、自动化和应用生命周期由用户安装的应用或面板处理。
 
 ## 服务故障可见性
 

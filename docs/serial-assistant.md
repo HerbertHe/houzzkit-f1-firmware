@@ -14,7 +14,7 @@ RS232 需使用相应电平的适配器。RS485 按板级自动换向使用。�
 
 ## Zigbee 固定串口
 
-固件将 `/dev/ttyUSB0` 用作 Zigbee 协调器，udev 同时创建 `/dev/zigbee_dongle` 兼容别名。工作台展示固定端口状态。连接多个 USB 串口时，可用 `lsusb -t` 和 `udevadm info --query=property --name=/dev/ttyUSB0` 核对实际身份。 [原厂 ZHA 证据](houzzkitos-firmware-reverse-engineering.md#zigbee-协调器与-zha)
+固件将 `/dev/ttyUSB0` 用作 Zigbee 协调器。工作台展示固定端口状态。连接多个 USB 串口时，可用 `lsusb -t` 和 `udevadm info --query=property --name=/dev/ttyUSB0` 核对实际身份。 [原厂 ZHA 证据](houzzkitos-firmware-reverse-engineering.md#zigbee-协调器与-zha)
 
 ## 使用串口助手
 

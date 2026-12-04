@@ -28,6 +28,7 @@ NETWORK_LINKS = (
     "sysinit.target.wants/systemd-resolved.service",
 )
 REQUIRED_UNIT_LINKS = {
+    "bluetooth.target.wants/bluetooth.service": "bluetooth.service",
     "multi-user.target.wants/houzzkit-ethernet-tuning.service": "houzzkit-ethernet-tuning.service",
     "timers.target.wants/htool-ota-prune.timer": "htool-ota-prune.timer",
     "sockets.target.wants/htool-firmware-check.socket": "htool-firmware-check.socket",
@@ -283,7 +284,8 @@ def verify(root, flavor, image):
     _, details = image_metadata(image, "/var/lib/dbus/machine-id")
     if 'Fast link dest: "/etc/machine-id"' not in details:
         raise ValueError("D-Bus must share the system machine ID")
-    configs = {**NETWORK_CONFIGURATION, NM_BOARD_CONFIG: NM_BOARD_POLICY}
+    configs = {**NETWORK_CONFIGURATION, NM_BOARD_CONFIG: NM_BOARD_POLICY,
+               "/etc/bluetooth/main.conf": "[Policy]\nAutoEnable=true\n"}
     for path, config in configs.items():
         packed = subprocess.run(
             ["debugfs", "-R", f"cat {IMAGE_PREFIX}{path}", str(image)],
@@ -291,6 +293,17 @@ def verify(root, flavor, image):
         )
         if packed.stdout != config:
             raise ValueError(f"{path}: board network configuration differs in the image")
+    for path in ("/usr/bin/bluetoothctl", "/usr/bin/udisksctl",
+                 "/usr/lib/firmware/rtl8822cu_fw", "/usr/lib/firmware/rtl8822cu_config"):
+        source = root / path.lstrip("/")
+        if not source.is_file() or not source.stat().st_size:
+            raise ValueError(f"{path}: missing Bluetooth or removable storage input")
+        image_metadata(image, path)
+    board_modules = list((root / "usr/lib/modules").glob("*/kernel/drivers/bluetooth/rtk_btusb.ko"))
+    if not board_modules:
+        raise ValueError("missing board Bluetooth kernel module")
+    for module in board_modules:
+        image_metadata(image, "/" + str(module.relative_to(root)))
     fixed_layout = root / "usr/lib/systemd/system/docker.service.d/20-houzzkit-userdata.conf"
     if fixed_layout.is_file() and not IMAGE_PREFIX:
         packed_fstab = subprocess.run(
@@ -352,10 +365,6 @@ def verify(root, flavor, image):
     for rule in TTY_RULES:
         if 'MODE="0666"' not in (root / "etc/udev/rules.d" / rule).read_text():
             raise ValueError(f"{rule}: expected shared TTY device permissions")
-    coordinator_rule = 'SUBSYSTEM=="tty", KERNEL=="ttyUSB0", SYMLINK+="zigbee_dongle"'
-    usb_serial_rules = (root / "etc/udev/rules.d/51-ttyusb.rules").read_text().splitlines()
-    if coordinator_rule not in usb_serial_rules:
-        raise ValueError("51-ttyusb.rules: expected the fixed Zigbee compatibility alias")
     helper = root / PTP_HELPER.lstrip("/")
     if helper.is_file():
         mode = helper.stat().st_mode

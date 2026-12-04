@@ -23,7 +23,7 @@ ip6tables --version
 
 ## 确认 Zigbee 串口
 
-登录 htoold 后，在「硬件状态」查看固定串口 `/dev/ttyUSB0` 是否就绪。该路径与 HOUZZKitOS 2.0.0 一致，由 Linux 枚举。固件同时为该节点生成 `/dev/zigbee_dongle` 兼容别名，供已有 Compose 继续使用。
+登录 htoold 后，在「硬件状态」查看固定串口 `/dev/ttyUSB0` 是否就绪。该路径与 HOUZZKitOS 2.0.0 一致，由 Linux 枚举。已有编排若用了旧的兼容别名，请将宿主侧改为 `/dev/ttyUSB0`，容器内路径可保留。
 
 若连接多个 USB 串口设备，检查 `/dev/ttyUSB0` 的 USB 身份，确认该编号由预期的协调器占用。J22 的两路 RS232 和一路 RS485 可在串口助手中独立调试。 [原厂端口和 J22 引脚](serial-assistant.md)
 
@@ -41,16 +41,16 @@ services:
 
 Zigbee2MQTT 的 `configuration.yaml` 中设置容器内路径 `serial.port: /dev/zigbee`，`serial.adapter` 使用对应设备的协议。单个协调器交给 Zigbee2MQTT 独占，Home Assistant 通过 MQTT 接入。非 root 容器需通过 `group_add` 加入宿主机设备节点对应的数值 GID。可用 `stat -Lc '%g %A' /dev/ttyUSB0` 核对设备权限。
 
-Ubuntu 和 Armbian 共用串口规则，`ttyUSB*` 和 `tty[0-9]*` 的 udev 权限均为 `0666`。兼容别名沿用目标节点的权限。
+Ubuntu 和 Armbian 共用串口规则，`ttyUSB*` 和 `tty[0-9]*` 的 udev 权限均为 `0666`。
 
 ## 开机自启
 
-Docker 等待 `htool-hardware.service` 首次检查固定串口及兼容别名。硬件枚举较慢时最多等待约 10 秒，随后 Docker 继续启动。设备就绪时，Docker 按原重启策略恢复容器。`unless-stopped` 保留手动停止的状态。完整的硬件启动报告在后台单独生成。
+Docker 等待 `htool-hardware.service` 首次检查固定串口。硬件枚举较慢时最多等待约 10 秒，随后 Docker 继续启动。设备就绪时，Docker 按原重启策略恢复容器。`unless-stopped` 保留手动停止的状态。完整的硬件启动报告在后台单独生成。
 
 协调器如果晚于 Docker 就绪，请等待工作台显示「宿主机设备已就绪」，再从 1Panel 启动 Zigbee2MQTT。
 
 ## 拔插、更换和排查
 
 - 拔出设备后工作台显示未连接。重新插入后先让应用重连。容器未恢复时，在 1Panel 中重建对应服务并保留 Compose 和持久目录。切换到新协调器之前，先备份 Zigbee 网络和配对数据。
-- 核对宿主机 `/dev/ttyUSB0`、容器内 `/dev/zigbee` 以及应用选择的协议。兼容旧编排时，运行 `readlink -f /dev/zigbee_dongle` 核对目标是否为 `/dev/ttyUSB0`。
+- 核对宿主机 `/dev/ttyUSB0`、容器内 `/dev/zigbee` 以及应用选择的协议。
 - Zigbee 未就绪时，Docker、1Panel、Mosquitto 和其他 Home Assistant 集成仍可运行。宿主机诊断可查看 `journalctl -u htool-hardware.service`。

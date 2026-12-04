@@ -14,26 +14,19 @@ import (
 )
 
 func TestFixedCoordinatorStatus(t *testing.T) {
-	alias := filepath.Join(t.TempDir(), "zigbee_dongle")
+	dir := t.TempDir()
 	check := func(device, want string) {
 		t.Helper()
-		if got := inspectCoordinator(device, alias); got.State != want || got.Device != device {
+		if got := inspectCoordinator(device); got.State != want || got.Device != device {
 			t.Fatalf("inspectCoordinator(%q) = %+v, want state %q", device, got, want)
 		}
 	}
-	check(filepath.Join(filepath.Dir(alias), "ttyUSB0"), "missing")
-	check("/dev/null", "waiting")
-	check(filepath.Dir(alias), "error")
-	if err := os.Symlink("/dev/zero", alias); err != nil {
+	check(filepath.Join(dir, "ttyUSB0"), "missing")
+	check(dir, "error")
+	if err := os.WriteFile(filepath.Join(dir, "ttyUSB0"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	check("/dev/null", "error")
-	if err := os.Remove(alias); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("/dev/null", alias); err != nil {
-		t.Fatal(err)
-	}
+	check(filepath.Join(dir, "ttyUSB0"), "error")
 	check("/dev/null", "connected")
 }
 

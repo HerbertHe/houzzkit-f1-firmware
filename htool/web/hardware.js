@@ -39,8 +39,7 @@ if (hardwareRoute === "/") {
   function display(state, label, detail) {
     if (stateBox.dataset.state !== state) {
       stateBox.dataset.state = state;
-      icon.setAttribute("href", "/icons.svg#" + (state === "connected" ? "circle-check" :
-        state === "waiting" ? "circle-help" : "circle-alert"));
+      icon.setAttribute("href", "/icons.svg#" + (state === "connected" ? "circle-check" : "circle-alert"));
     }
     if (status.textContent !== label) status.textContent = label;
     if (detailLine.textContent !== detail) detailLine.textContent = detail;
@@ -54,7 +53,7 @@ if (hardwareRoute === "/") {
     try {
       const {coordinator} = await hardwareFetch("/api/v1/hardware");
       const {state, device, detail} = coordinator;
-      display(state, state === "connected" ? "就绪" : state === "waiting" ? "等待中" : stateLabels[state] || state,
+      display(state, state === "connected" ? "就绪" : stateLabels[state] || state,
         [device, detail].filter(Boolean).join(" · "));
     } catch (error) {
       display("error", "读取失败", error.message);

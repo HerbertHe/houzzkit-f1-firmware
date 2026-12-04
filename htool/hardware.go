@@ -13,7 +13,6 @@ import (
 const hardwareSocket = "/run/htool-hardware.sock"
 const hardwareStateDir = "/var/lib/htoold-hardware"
 const coordinatorDevice = "/dev/ttyUSB0"
-const coordinatorAlias = "/dev/zigbee_dongle"
 
 type hardwareRequest struct {
 	Operation string         `json:"operation"`
@@ -67,7 +66,7 @@ func saveHardwareState(path string, data any) error {
 	return atomicWrite(path, jsonData)
 }
 
-func inspectCoordinator(device, alias string) coordinatorStatus {
+func inspectCoordinator(device string) coordinatorStatus {
 	info, err := os.Lstat(device)
 	status := coordinatorStatus{Device: device}
 	switch {
@@ -76,28 +75,20 @@ func inspectCoordinator(device, alias string) coordinatorStatus {
 	case err != nil || info.Mode()&os.ModeCharDevice == 0:
 		status.State, status.Detail = "error", "固定路径不可用或不是字符设备"
 	default:
-		linked, err := os.Stat(alias)
-		switch {
-		case errors.Is(err, os.ErrNotExist):
-			status.State, status.Detail = "waiting", "串口已枚举，正在等待兼容设备名"
-		case err != nil || !os.SameFile(info, linked):
-			status.State, status.Detail = "error", "兼容设备名未指向固定串口"
-		default:
-			status.State, status.Detail = "connected", "兼容设备名已生效"
-		}
+		status.State, status.Detail = "connected", "固定串口已就绪"
 	}
 	return status
 }
 
-// Allow the device node and compatibility alias to appear before Docker starts.
+// Allow the device node to appear before Docker starts.
 const coordinatorStartupWait = 10 * time.Second
 
 func waitForCoordinator() coordinatorStatus {
 	deadline := time.Now().Add(coordinatorStartupWait)
 	for {
-		status := inspectCoordinator(coordinatorDevice, coordinatorAlias)
+		status := inspectCoordinator(coordinatorDevice)
 		remaining := time.Until(deadline)
-		if (status.State != "missing" && status.State != "waiting") || remaining <= 0 {
+		if status.State != "missing" || remaining <= 0 {
 			return status
 		}
 		time.Sleep(min(time.Second, remaining))
@@ -160,7 +151,7 @@ func (m *hardwareManager) serveHardware(listener net.Listener, uid uint32) error
 			var reply hardwareReply
 			switch request.Operation {
 			case "coordinator":
-				status := inspectCoordinator(coordinatorDevice, coordinatorAlias)
+				status := inspectCoordinator(coordinatorDevice)
 				reply = hardwareReply{Coordinator: &status}
 			case "live":
 				reply = hardwareReply{Live: m.sampler.sample()}
@@ -184,7 +175,7 @@ func observeCoordinator(last string) {
 	defer timer.Stop()
 	events := hardwareEvents()
 	for {
-		status := inspectCoordinator(coordinatorDevice, coordinatorAlias)
+		status := inspectCoordinator(coordinatorDevice)
 		if status.State != last {
 			fmt.Fprintf(os.Stderr, "zigbee coordinator: %s (%s)\n", status.State, status.Device)
 			last = status.State

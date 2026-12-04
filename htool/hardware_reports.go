@@ -300,7 +300,7 @@ func bluetoothCheck() bootCheck {
 func (m *hardwareManager) systemChecks() []bootCheck {
 	wired, wifi := interfaceChecks()
 	emmc, nvme, root := storageChecks()
-	status := inspectCoordinator(coordinatorDevice, coordinatorAlias)
+	status := inspectCoordinator(coordinatorDevice)
 	zigbee := bootCheck{"Zigbee", status.State, status.Device + " · " + status.Detail}
 	return []bootCheck{wired, emmc, nvme, root, wifi, bluetoothCheck(), zigbee}
 }

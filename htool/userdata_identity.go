@@ -17,6 +17,7 @@ import (
 const sharedIdentityRoot = "/userdata/.houzzkit-identity"
 const userdataLogs = "/userdata/.houzzkit-logs"
 const userdataHome = "/userdata/home"
+const userdataBluetooth = "/userdata/.houzzkit-bluetooth"
 
 const userdataApps = "/userdata/houzzkit"
 const userdataZigbee = userdataApps + "/zigbee"
@@ -102,6 +103,9 @@ func prepareUserdataIdentity() error {
 	}
 	if err := checkSharedMachineID(); err != nil {
 		return err
+	}
+	if err := checkApplicationDir(userdataBluetooth, 0700, true); err != nil {
+		log.Printf("userdata Bluetooth directory: %v", err)
 	}
 	if err := prepareLogDirs(); err != nil {
 		log.Printf("userdata log directories: %v", err)

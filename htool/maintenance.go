@@ -246,6 +246,8 @@ func (m *maintenance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
+	case "/api/v1/storage/removable", "/api/v1/storage/removable/operate":
+		m.removable(w, r)
 	case "/api/v1/network", "/api/v1/network/scan", "/api/v1/network/configure":
 		m.wifi(w, r)
 	case panelConfigPath:

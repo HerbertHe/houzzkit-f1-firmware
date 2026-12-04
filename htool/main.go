@@ -213,6 +213,12 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) == 2 && os.Args[1] == "check-bluetooth-userdata" {
+		if err := checkApplicationDir(userdataBluetooth, 0700, true); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "check-panel-userdata" {
 		if err := checkPanelUserdata(); err != nil {
 			log.Fatal(err)

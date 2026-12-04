@@ -595,3 +595,53 @@ html:has(> .workbench) { overflow: hidden; }
 @media (max-width: 440px) {
   .wifi-fields { grid-template-columns: minmax(0, 1fr); gap: 0; }
 }
+
+
+.removable-disks {
+  margin-top: 12px;
+  --media-gap: clamp(16px, 2vw, 24px);
+  --media-indent: 24px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--media-gap);
+}
+.removable-disk { min-width: 0; }
+.removable-disk:only-child { grid-column: 1 / -1; }
+.removable-disk:nth-child(n + 3) { padding-top: var(--media-gap); border-top: 1px solid var(--line); }
+.removable-disk:nth-child(even) { padding-inline-start: var(--media-gap); border-inline-start: 1px solid var(--line); }
+.removable-heading { min-height: 20px; }
+.removable-heading h3 { display: flex; align-items: center; gap: 6px; margin: 0; line-height: 20px; }
+.removable-heading h3 .action-icon { color: var(--secondary); }
+.removable-heading strong { flex: none; font-size: 13px; line-height: 18px; font-variant-numeric: tabular-nums; }
+.removable-device { margin: 2px 0 0 var(--media-indent); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
+.removable-legend { grid-template-columns: minmax(0, 1fr); margin-top: 7px; gap: 3px; }
+.removable-legend dt { display: grid; grid-template-columns: var(--media-indent) minmax(0, 1fr); gap: 0; }
+.removable-legend dt span { margin-inline-start: 4px; }
+.removable-legend dd { display: grid; grid-template-columns: 5em 3.75em; text-align: end; }
+.removable-disk .emmc-bar { margin-top: 8px; }
+.removable-disk .hardware-rows { border-top: 1px solid var(--line); margin-top: 7px; }
+.removable-disk .hardware-rows > div { min-height: 0; padding-block: 6px; }
+.removable-disk .removable-volume { display: grid; gap: 2px; padding-inline-start: var(--media-indent); }
+.removable-volume strong { color: var(--ink); line-height: 18px; }
+.removable-meta { font-size: 12px; line-height: 16px; font-weight: 450; overflow-wrap: anywhere; }
+.removable-actions { gap: 8px; }
+.storage-action {
+  min-height: 30px;
+  padding: 4px 9px;
+  gap: 5px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.storage-action .action-icon { width: 14px; height: 14px; flex-basis: 14px; }
+.storage-footer, .removable-footer { margin-top: 10px; }
+.removable-footer { padding: 8px 0 0 var(--media-indent); border-top: 1px solid var(--line); justify-content: space-between; }
+.removable-footer .note { margin: 0; font-size: 12px; }
+.removable-actions .container-state { white-space: nowrap; }
+#removable-status:empty, .removable-disks:empty { display: none; }
+@media (max-width: 820px) {
+  .removable-disks { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .removable-disk:nth-child(even) { padding-inline-start: 0; border-inline-start: 0; }
+  .removable-disk:nth-child(n + 2) { padding-top: 12px; border-top: 1px solid var(--line); }
+}

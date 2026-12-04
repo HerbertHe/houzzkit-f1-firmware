@@ -44,6 +44,10 @@ fi
 sed -i -E '/^[[:space:]]*(host-name|allow-interfaces)[[:space:]]*=/d; /^\[server\]$/a host-name=houzzkit' \
   "$rootfs/etc/avahi/avahi-daemon.conf"
 [[ -x "$rootfs/usr/bin/curl" ]] || { echo "Missing curl for Wi-Fi failover" >&2; exit 1; }
+# Apply the same controller startup policy as the stock Ubuntu snapshot.
+install -d -m 0755 "$rootfs/etc/bluetooth"
+printf '[Policy]\nAutoEnable=true\n' > "$rootfs/etc/bluetooth/main.conf"
+chmod 0644 "$rootfs/etc/bluetooth/main.conf"
 for binary in wpa_supplicant wpa_cli; do
   [[ -x "$rootfs/usr/sbin/$binary" ]] || { echo "Missing Wi-Fi tool: $binary" >&2; exit 1; }
 done
@@ -78,6 +82,9 @@ if [[ "$mode" == fresh ]]; then
 fi
 if [[ "$storage_profile" == userdata ]]; then
   identity=/userdata/.houzzkit-identity
+  install -d -m 0700 "$rootfs/var/lib/bluetooth"
+  install -D -m 0644 "$project/systemd/bluetooth.service.d/50-houzzkit-userdata.conf" \
+    "$rootfs/usr/lib/systemd/system/bluetooth.service.d/50-houzzkit-userdata.conf"
   for path in /srv /opt/1panel; do
     destination=/userdata/houzzkit/${path##*/}
     if [[ -L "$rootfs$path" ]]; then
@@ -129,7 +136,7 @@ EOF
   done > "$rootfs/etc/ssh/sshd_config.d/00-houzzkit-host-keys.conf"
   systemctl --root="$rootfs" enable htool-userdata-identity.service
 fi
-systemctl --root="$rootfs" enable avahi-daemon.service htool-account.socket htool-web.socket htool-redirect.socket htool-hardware.socket htool-maintenance.socket htool-maintenance.service htool-firmware-check.socket htool-factory-reset.service htool-restore-recovery.service htoold.service htool-hardware.service houzzkit-ethernet-tuning.service htool-wifi-failover.service
+systemctl --root="$rootfs" enable bluetooth.service avahi-daemon.service htool-account.socket htool-web.socket htool-redirect.socket htool-hardware.socket htool-maintenance.socket htool-maintenance.service htool-firmware-check.socket htool-factory-reset.service htool-restore-recovery.service htoold.service htool-hardware.service houzzkit-ethernet-tuning.service htool-wifi-failover.service
 
 if [[ -n "$ota_binary" ]]; then
   install -D -m 0755 "$ota_binary" "$rootfs/usr/local/bin/htool-ota"

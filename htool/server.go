@@ -190,7 +190,7 @@ func (h webHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			h.hardware(w, r, operation)
 		}
-	case "/style.css", "/app.js", "/login.js", "/workspace.js", "/live.js", "/hardware.js", "/maintenance.js", "/firmware.js", "/serial.js", "/wifi.js", "/icons.svg":
+	case "/style.css", "/app.js", "/login.js", "/workspace.js", "/live.js", "/hardware.js", "/maintenance.js", "/firmware.js", "/removable.js", "/serial.js", "/wifi.js", "/icons.svg":
 		if allowMethod(w, r, http.MethodGet, http.MethodHead) {
 			http.ServeFileFS(w, r, assets, "web"+r.URL.Path)
 		}

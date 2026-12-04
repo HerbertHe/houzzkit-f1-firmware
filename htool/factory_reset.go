@@ -49,7 +49,7 @@ var factoryPaths = []string{
 	"/root/.ssh", "/srv", "/var/lib/htool-account", "/var/lib/htool-web", "/var/lib/htoold-hardware",
 	"/var/lib/docker", "/var/lib/containerd", "/userdata/containerd", "/userdata/docker",
 	"/opt/1panel/apps", "/opt/1panel/conf", "/opt/1panel/db", "/opt/1panel/docker",
-	"/var/lib/htool-export", "/userdata/.houzzkit-identity", userdataLogs, wifiData,
+	"/var/lib/htool-export", "/userdata/.houzzkit-identity", userdataLogs, wifiData, userdataBluetooth, "/var/lib/bluetooth",
 	panelSnapshot, panelStatusFile, panelRootMarker, panelHold, otarecovery.ProgressFile,
 }
 

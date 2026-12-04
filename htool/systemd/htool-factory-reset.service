@@ -2,7 +2,7 @@
 Description=Apply confirmed Houzzkit factory reset
 DefaultDependencies=no
 After=local-fs.target systemd-remount-fs.service
-Before=htool-account.socket htool-hardware.service docker.service containerd.service ssh.service 1panel.service 1panel-core.service 1panel-agent.service
+Before=bluetooth.service htool-account.socket htool-hardware.service docker.service containerd.service ssh.service 1panel.service 1panel-core.service 1panel-agent.service
 ConditionPathExists=/var/lib/htool-maintenance/factory-reset.json
 
 [Service]

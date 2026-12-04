@@ -190,7 +190,7 @@ function subscribeWorkspace(topic, receive, report) {
       hardwareRows("live-disks", [
         ...(drives.length ? drives.map((disk) => ({
           name: disk.name.startsWith("mmcblk") ? "eMMC" : disk.name.startsWith("nvme") ? "NVMe" : disk.name,
-          icon: "hard-drive", value: formatByteSize(disk.size)
+          icon: disk.name.startsWith("mmcblk") ? "emmc-chip" : "hard-drive", value: formatByteSize(disk.size)
         })) : [{name: "磁盘", icon: "hard-drive", value: unavailable}]),
         ...separateVolumes.map((mount) => ({name: mount.path === "/" ? "根分区可用" : mount.path,
           icon: "database", value: formatByteSize(mount.available) + " / " + formatByteSize(mount.total)}))

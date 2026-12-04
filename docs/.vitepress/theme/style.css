@@ -1,0 +1,20 @@
+:root {
+  --vp-c-brand-1: #963e2c;
+  --vp-c-brand-2: #ac523c;
+  --vp-c-brand-3: #963e2c;
+  --vp-c-brand-soft: #f5e5dd;
+  --vp-c-bg: #fffcf8;
+  --vp-c-bg-alt: #f5f2ed;
+  --vp-font-family-base: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.dark {
+  --vp-c-brand-1: #edac93;
+  --vp-c-brand-2: #f0bda7;
+  --vp-c-brand-3: #c66c4f;
+  --vp-c-brand-soft: #593326;
+  --vp-c-bg: #211d1a;
+  --vp-c-bg-alt: #28221e;
+}
+.VPFeature { border-radius: 14px; }
+.vp-doc th, .vp-doc td { vertical-align: top; }
+.vp-doc :is(p, li) { line-height: 1.85; }

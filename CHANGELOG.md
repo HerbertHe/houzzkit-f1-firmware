@@ -4,6 +4,8 @@
 
 ## 2026-12-04
 
+- 文档改用 VitePress，按使用、维护、开发及历史资料重组，新增双版硬件支持与验证表。文档 workflow 按改动构建，main 的构建产物同步到 gh-pages 并部署 Pages。
+
 - 工作台「数据与存储」新增 TF 卡与 U 盘分区发现、挂载和安全卸载。Ubuntu 和 Armbian 交付相同的板载 Realtek 蓝牙驱动、固件和 BlueZ 启动策略，目录式 OTA 保留新产生的蓝牙配对数据。
 
 - Zigbee 的工作台状态、开机检查和容器直通直接使用 `/dev/ttyUSB0`。移除 `/dev/zigbee_dongle` 兼容别名。
@@ -50,7 +52,7 @@
 ## 2026-12-01
 
 - Ubuntu 和 Armbian 首发使用单 ext4 目录式 OTA 布局。首版通过 USB 安装，从首版开始可通过工作台升级后续同发行版固件。系统部署与持久数据共享 eMMC 容量，OTA 完成后清理临时占用。
-- 当时的首发验收构建仅上传 Actions 产物，用于验证解包、安装、试启动和回滚。当前自动发布规则见 [README](README.md#github-actions)。
+- 当时的首发验收构建仅上传 Actions 产物，用于验证解包、安装、试启动和回滚。当前自动发布规则见 [README](https://github.com/HerbertHe/houzzkit-f1-firmware/blob/main/README.md#github-actions)。
 - OTA 按本机发行版和布局选择版本。下载暂存的初始化支持断电后重新开始，过期清理会处理未完成的初始化目录。
 
 - OTA 拦截未持久化的容器挂载和 Compose 文件，试启动确认后才开放 Docker 和 containerd，Recovery 遇到无法自动处理的错误时转入 USB Loader。

@@ -1,0 +1,10 @@
+# Documentation dependencies, output and caches
+node_modules/
+dist/
+docs/.vitepress/cache/
+docs/.vitepress/dist/
+*.tsbuildinfo
+npm-debug.log*
+.fseventsd/
+.DS_Store
+docs/.vitepress/.temp/

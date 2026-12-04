@@ -25,7 +25,7 @@ def require(condition, message):
 
 
 def check_links():
-    sources = [ROOT / "AGENTS.md", ROOT / "docs/change-map.md"]
+    sources = [ROOT / "AGENTS.md", ROOT / "docs/development/change-map.md"]
     sources.extend(sorted((ROOT / ".agents/skills").glob("*/SKILL.md")))
     for source in sources:
         for link in re.findall(r"\[[^\]\n]+\]\(([^)\s]+)\)", source.read_text()):

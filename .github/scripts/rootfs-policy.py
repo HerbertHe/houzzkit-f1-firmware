@@ -22,6 +22,7 @@ NETWORK_CONFIGURATION = {
 }
 NM_BOARD_CONFIG = "/etc/NetworkManager/conf.d/99-houzzkit-wired.conf"
 NM_BOARD_POLICY = "[device-houzzkit-wired]\nmatch-device=interface-name:eno1;interface-name:eno2\nmanaged=0\n"
+NM_BOARD_POLICY += "\n[device-houzzkit-wifi]\nmatch-device=interface-name:wl-houzzkit\nmanaged=0\n"
 NETWORK_LINKS = (
     "multi-user.target.wants/systemd-networkd.service",
     "sysinit.target.wants/systemd-resolved.service",
@@ -147,11 +148,12 @@ def prepare(root, flavor):
         resolver.unlink(missing_ok=True)
         resolver.symlink_to(RESOLVER)
 
+    nm_policy = root / NM_BOARD_CONFIG.lstrip("/")
+    nm_policy.parent.mkdir(parents=True, exist_ok=True)
+    nm_policy.write_text(NM_BOARD_POLICY)
+    nm_policy.chmod(0o644)
+
     if flavor == "ubuntu":
-        nm_policy = root / NM_BOARD_CONFIG.lstrip("/")
-        nm_policy.parent.mkdir(parents=True, exist_ok=True)
-        nm_policy.write_text(NM_BOARD_POLICY)
-        nm_policy.chmod(0o644)
         interfaces = root / "etc/network/interfaces"
         for path in (interfaces, *interfaces.with_name("interfaces.d").glob("*")):
             if path.is_file() and re.search(r"(?m)^\s*iface\s+eno[12](?:\s|$)", path.read_text()):
@@ -281,9 +283,7 @@ def verify(root, flavor, image):
     _, details = image_metadata(image, "/var/lib/dbus/machine-id")
     if 'Fast link dest: "/etc/machine-id"' not in details:
         raise ValueError("D-Bus must share the system machine ID")
-    configs = dict(NETWORK_CONFIGURATION)
-    if flavor == "ubuntu":
-        configs[NM_BOARD_CONFIG] = NM_BOARD_POLICY
+    configs = {**NETWORK_CONFIGURATION, NM_BOARD_CONFIG: NM_BOARD_POLICY}
     for path, config in configs.items():
         packed = subprocess.run(
             ["debugfs", "-R", f"cat {IMAGE_PREFIX}{path}", str(image)],

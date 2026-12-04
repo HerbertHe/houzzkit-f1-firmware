@@ -8,6 +8,7 @@
   <script src="/workspace.js" defer></script>
   <script src="/hardware.js" defer></script>
   <script src="/live.js" defer></script>
+  <script src="/wifi.js" defer></script>
   <script src="/serial.js" defer></script>
   <script src="/maintenance.js" defer></script>
   <script src="/firmware.js" defer></script>
@@ -29,6 +30,7 @@
       </div>
       <div class="nav-group">
         <span class="nav-title">应用与数据</span>
+        <a href="/network"><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#network"></use></svg>网络</a>
         <a href="/storage"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#database"></use></svg>数据与存储</a>
         <a href="/apps"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#panels-top-left"></use></svg>容器状态</a>
         {{if .PanelInstalled}}
@@ -172,6 +174,65 @@ devices:
             <button id="report-refresh" type="button" class="action-button icon-button" title="重新读取" aria-label="重新读取"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#refresh-cw"></use></svg></button>
           </footer>
         </article>
+      </section>
+      <section data-route="/network" hidden>
+        <h1>网络</h1>
+        <article class="account hardware-overview wifi-overview">
+          <section class="hardware-group">
+            <h2><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#network"></use></svg>当前连接</h2>
+            <dl id="wifi-links" class="hardware-rows"></dl>
+          </section>
+          <section class="hardware-group">
+            <h2><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#activity"></use></svg>出网状态</h2>
+            <dl id="wifi-routes" class="hardware-rows"></dl>
+            <p id="wifi-status" class="note" role="status">正在读取网络状态…</p>
+          </section>
+        </article>
+        <div class="wifi-layout">
+          <article class="account">
+            <div class="card-heading">
+              <h2><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#radio"></use></svg>Wi-Fi 配置</h2>
+              <button type="button" id="wifi-scan" class="action-button icon-button" title="扫描附近网络" aria-label="扫描附近网络"><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#refresh-cw"></use></svg></button>
+            </div>
+            <label>附近网络<select id="wifi-networks"><option value="">手动输入</option></select></label>
+            <form id="wifi-form">
+              <div class="wifi-fields">
+                <label>SSID<input id="wifi-ssid" type="text" maxlength="32" autocomplete="off" required></label>
+                <label>安全类型<select id="wifi-security"><option value="wpa2">WPA2 Personal</option><option value="wpa3">WPA3 Personal</option></select></label>
+              </div>
+              <label>Wi-Fi 密码<input id="wifi-password" type="password" minlength="8" maxlength="63" autocomplete="new-password" required></label>
+              <label class="serial-toggle"><input id="wifi-hidden" type="checkbox">隐藏网络</label>
+              <footer>
+                <button class="action-button icon-button" type="button" id="wifi-pause" title="断开" aria-label="断开"><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#unplug"></use></svg></button>
+                <button class="action-button icon-button" type="button" id="wifi-forget" title="忘记网络" aria-label="忘记网络"><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#x"></use></svg></button>
+                <button class="action-button primary" type="submit"><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#plug"></use></svg>保存并连接</button>
+              </footer>
+            </form>
+            <p class="note" id="wifi-action-status" role="status"></p>
+          </article>
+          <div class="wifi-settings">
+            <article class="account">
+              <div class="card-heading">
+                <h2><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#settings"></use></svg>网络切换</h2>
+                <button type="button" class="action-button" id="wifi-failover" aria-pressed="false">开启主动探测</button>
+              </div>
+              <p class="note">优先使用有线。没有有线默认路由时，使用已连接的 Wi-Fi。</p>
+              <div id="wifi-diagnostics" hidden>
+                <dl id="wifi-probes" class="hardware-rows"></dl>
+                <p id="wifi-last-change" class="note"></p>
+              </div>
+            </article>
+            <article class="account">
+              <h2><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#database"></use></svg>配置备份</h2>
+              <label class="serial-toggle"><input type="checkbox" id="wifi-include-password">包含 Wi-Fi 密码（明文）</label>
+              <div class="wifi-backup-actions">
+                <button type="button" class="action-button icon-button" id="wifi-export" title="下载配置" aria-label="下载配置"><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#download"></use></svg></button>
+                <label class="wifi-import-label">还原配置<input id="wifi-import" type="file" accept=".json,application/json"></label>
+              </div>
+            </article>
+            <p class="note wifi-direct">配网期间可通过管理口直连 <code>192.168.55.1</code>。</p>
+          </div>
+        </div>
       </section>
       <section data-route="/storage" hidden>
         <h1>数据与存储</h1>

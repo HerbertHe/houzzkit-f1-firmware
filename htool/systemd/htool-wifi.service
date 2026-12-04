@@ -1,0 +1,19 @@
+[Unit]
+Description=Houzzkit board Wi-Fi
+BindsTo=sys-subsystem-net-devices-wl\x2dhouzzkit.device
+After=sys-subsystem-net-devices-wl\x2dhouzzkit.device systemd-networkd.service htool-userdata-identity.service htool-factory-reset.service
+RequiresMountsFor=/userdata
+
+[Service]
+Type=simple
+RuntimeDirectory=htool-wifi
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStartPre=/usr/local/bin/htoold wifi-prepare
+ExecStart=/usr/sbin/wpa_supplicant -D nl80211 -i wl-houzzkit -c /run/htool-wifi/supplicant.conf
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes

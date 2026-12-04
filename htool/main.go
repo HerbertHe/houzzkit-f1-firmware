@@ -243,6 +243,16 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) == 2 && os.Args[1] == "wifi-failover" {
+		runWiFiFailover()
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "wifi-prepare" {
+		if err := prepareWiFi(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) != 2 {
 		log.Fatal("usage: htoold web|redirect|account|hardware|maintenance|firmware-check|backup")
 	}

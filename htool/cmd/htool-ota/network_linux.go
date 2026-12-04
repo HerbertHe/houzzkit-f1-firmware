@@ -17,7 +17,7 @@ import (
 )
 
 func boardNetworkLink(name string, visited map[string]bool) (bool, error) {
-	if name == "eno1" || name == "eno2" {
+	if name == "eno1" || name == "eno2" || name == "wl-houzzkit" {
 		return true, nil
 	}
 	if name == "" || name == "." || name == ".." || strings.Contains(name, "/") || visited[name] {
@@ -132,7 +132,12 @@ func currentManagementNetwork(ctx context.Context, probeDNS bool) (managementNet
 			}
 		}
 	}
-	if probeDNS && len(result.Routes) != 0 {
+	// A Wi-Fi-only device can still be managed on its LAN when public DNS
+	// is inaccessible. Address restoration remains mandatory.
+	hasWiredRoute := slices.ContainsFunc(result.Routes, func(route managementRoute) bool {
+		return route.Interface != "wl-houzzkit"
+	})
+	if probeDNS && hasWiredRoute {
 		query, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
 		result.DNS = exec.CommandContext(query, "/usr/bin/resolvectl", "query", "--cache=no",

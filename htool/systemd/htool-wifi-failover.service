@@ -1,0 +1,19 @@
+[Unit]
+Description=Houzzkit optional uplink reachability and failover
+After=systemd-networkd.service htool-userdata-identity.service htool-factory-reset.service
+RequiresMountsFor=/userdata
+ConditionPathExists=/userdata/.houzzkit-wifi/external-failover
+
+[Service]
+ExecStart=/usr/local/bin/htoold wifi-failover
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+RuntimeDirectory=htool-wifi-failover
+RuntimeDirectoryMode=0700
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+
+[Install]
+WantedBy=multi-user.target

@@ -43,6 +43,14 @@ EOF
 fi
 sed -i -E '/^[[:space:]]*(host-name|allow-interfaces)[[:space:]]*=/d; /^\[server\]$/a host-name=houzzkit' \
   "$rootfs/etc/avahi/avahi-daemon.conf"
+[[ -x "$rootfs/usr/bin/curl" ]] || { echo "Missing curl for Wi-Fi failover" >&2; exit 1; }
+for binary in wpa_supplicant wpa_cli; do
+  [[ -x "$rootfs/usr/sbin/$binary" ]] || { echo "Missing Wi-Fi tool: $binary" >&2; exit 1; }
+done
+install -D -m 0644 "$project/systemd/30-htool-wifi.network" "$rootfs/usr/lib/systemd/network/30-htool-wifi.network"
+install -D -m 0644 "$project/systemd/72-htool-wifi.rules" "$rootfs/usr/lib/udev/rules.d/72-htool-wifi.rules"
+# The board service owns association through its private control socket.
+systemctl --root="$rootfs" disable wpa_supplicant.service
 for unit in "$project"/systemd/*.{service,socket}; do
   install -D -m 0644 "$unit" "$rootfs/usr/lib/systemd/system/${unit##*/}"
 done
@@ -121,7 +129,7 @@ EOF
   done > "$rootfs/etc/ssh/sshd_config.d/00-houzzkit-host-keys.conf"
   systemctl --root="$rootfs" enable htool-userdata-identity.service
 fi
-systemctl --root="$rootfs" enable avahi-daemon.service htool-account.socket htool-web.socket htool-redirect.socket htool-hardware.socket htool-maintenance.socket htool-maintenance.service htool-firmware-check.socket htool-factory-reset.service htool-restore-recovery.service htoold.service htool-hardware.service houzzkit-ethernet-tuning.service
+systemctl --root="$rootfs" enable avahi-daemon.service htool-account.socket htool-web.socket htool-redirect.socket htool-hardware.socket htool-maintenance.socket htool-maintenance.service htool-firmware-check.socket htool-factory-reset.service htool-restore-recovery.service htoold.service htool-hardware.service houzzkit-ethernet-tuning.service htool-wifi-failover.service
 
 if [[ -n "$ota_binary" ]]; then
   install -D -m 0755 "$ota_binary" "$rootfs/usr/local/bin/htool-ota"

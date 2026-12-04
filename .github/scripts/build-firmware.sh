@@ -160,6 +160,8 @@ fi
 # Capture the version from the same boot target that the BSP packs.
 (cd "$sdk" && ./build.sh "$defconfig" && ./build.sh extboot </dev/null)
 kernel_release=$(cat "$sdk/kernel/include/config/kernel.release")
+# Both images use the Force1 PCIe WLAN driver with its embedded firmware.
+grep -qx 'CONFIG_RTL88x2CE=y' "$sdk/kernel/.config" || fail "Missing built-in RTL8822CE driver"
 [[ "$kernel_release" =~ ^[0-9][A-Za-z0-9._+-]*$ ]] || fail "Invalid BSP kernel release"
 
 if [[ "$flavor" == armbian ]]; then

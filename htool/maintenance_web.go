@@ -19,6 +19,9 @@ type maintenanceRoute struct {
 }
 
 var maintenanceRoutes = map[string]maintenanceRoute{
+	"/api/v1/network":                  {method: "GET"},
+	"/api/v1/network/scan":             {method: "POST"},
+	"/api/v1/network/configure":        {method: "POST", password: true},
 	otaProgressURL:                     {method: "GET"},
 	"/api/v1/firmware/ota":             {method: "GET"},
 	"/api/v1/firmware/ota/proxy":       {method: "POST", password: true},

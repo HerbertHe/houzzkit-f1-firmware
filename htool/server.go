@@ -67,7 +67,7 @@ func redirectHTTPS(w http.ResponseWriter, r *http.Request) {
 	}
 	path := "/"
 	switch r.URL.Path {
-	case "/welcome", "/login", "/hardware/boot-checks", "/hardware/serial", "/firmware", "/storage", "/logs", "/apps", panelPagePath:
+	case "/welcome", "/login", "/hardware/boot-checks", "/hardware/serial", "/firmware", "/network", "/storage", "/logs", "/apps", panelPagePath:
 		path = r.URL.Path
 	}
 	http.Redirect(w, r, "https://"+host+path, http.StatusTemporaryRedirect)
@@ -135,7 +135,7 @@ func (h webHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
-	case "/", "/hardware/serial", "/storage", "/apps":
+	case "/", "/hardware/serial", "/network", "/storage", "/apps":
 		w.Header().Set("Content-Security-Policy", w.Header().Get("Content-Security-Policy")+"; connect-src 'self' wss://"+host)
 	}
 	switch r.URL.Path {
@@ -190,11 +190,11 @@ func (h webHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			h.hardware(w, r, operation)
 		}
-	case "/style.css", "/app.js", "/login.js", "/workspace.js", "/live.js", "/hardware.js", "/maintenance.js", "/firmware.js", "/serial.js", "/icons.svg":
+	case "/style.css", "/app.js", "/login.js", "/workspace.js", "/live.js", "/hardware.js", "/maintenance.js", "/firmware.js", "/serial.js", "/wifi.js", "/icons.svg":
 		if allowMethod(w, r, http.MethodGet, http.MethodHead) {
 			http.ServeFileFS(w, r, assets, "web"+r.URL.Path)
 		}
-	case "/", "/welcome", "/login", "/hardware/boot-checks", "/hardware/serial", "/firmware", "/storage", "/logs", "/apps", panelPagePath, "/api/v1/workbench":
+	case "/", "/welcome", "/login", "/hardware/boot-checks", "/hardware/serial", "/firmware", "/network", "/storage", "/logs", "/apps", panelPagePath, "/api/v1/workbench":
 		if allowMethod(w, r, http.MethodGet, http.MethodHead) {
 			h.page(w, r)
 		}

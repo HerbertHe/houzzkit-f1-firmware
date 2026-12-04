@@ -39,7 +39,7 @@ func (h webHandler) workspaceSocket(w http.ResponseWriter, r *http.Request, host
 	}
 	topic := r.URL.Query().Get("topic")
 	switch topic {
-	case "hardware", "tasks", "containers":
+	case "hardware", "tasks", "containers", "network":
 	default:
 		writeResult(w, result{Code: 400, Error: "未知的工作台数据类型。"})
 		return
@@ -125,7 +125,10 @@ func workspaceSnapshot(ctx context.Context, topic, session string) (json.RawMess
 	if topic == "containers" {
 		path, message = "/api/v1/containers", "Docker 容器状态暂时无法读取。"
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	if topic == "network" {
+		path, message = "/api/v1/network", "网络状态暂时无法读取。"
+	}
+	ctx, cancel := context.WithTimeout(ctx, 7*time.Second)
 	defer cancel()
 	r, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost"+path, nil)
 	if err != nil {

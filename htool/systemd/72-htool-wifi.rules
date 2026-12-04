@@ -1,0 +1,2 @@
+# Force1 RTL8822CE PCI function. USB adapters are not managed here.
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="wl*", SUBSYSTEMS=="pci", ATTRS{vendor}=="0x10ec", ATTRS{device}=="0xc822", NAME="wl-houzzkit", TAG+="systemd", ENV{SYSTEMD_WANTS}+="htool-wifi.service"

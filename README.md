@@ -146,6 +146,8 @@ Ubuntu 和 Armbian 共用随系统常驻的 [htoold](htool) 工作台和首启�
 
 两种固件首次启动会生成各自的系统身份和 SSH 主机密钥。板载双网口由 systemd-networkd 管理并使用 DHCP，管理口保留直连地址。
 
+可在工作台「网络」配置板载 Wi-Fi。设备重启后重连已保存的网络，有线默认路由优先。首次无网络可通过管理口直连 `192.168.55.1`。 [Wi-Fi 配置和实机验收](docs/workbench-wifi.md)
+
 HTTP 80 会跳转到 HTTPS 443，密码仅通过 HTTPS 提交。网页服务监听各网口，首启无配对码，首个成功提交创建账号。设置完成前，请只连接可信网络。注册完成后会锁定，重启后继续保持。两种固件均禁止 `root` 直接通过 SSH 登录。 [首启排查与恢复](docs/htool-first-boot.md)
 
 初始化完成后，SSH 可以使用完成页提供的主机名或 IP。目录式 OTA 镜像可用 `findmnt -no SOURCE,FSTYPE --mountpoint /run/houzzkit/sysroot` 核对共享 ext4 的底层 eMMC。Ubuntu 版本读 `/etc/os-release`，Armbian 的版本与板名读 `/etc/armbian-release`。 [Armbian Compose 部署示例](docs/armbian-adaptation.md#应用配置)

@@ -1,25 +1,28 @@
 "use strict";
 
+function authorizeMaintenance(description) {
+  const dialog = document.getElementById("maintenance-auth");
+  const password = document.getElementById("maintenance-password");
+  document.getElementById("maintenance-prompt").textContent = description;
+  password.value = "";
+  dialog.returnValue = "";
+  dialog.showModal();
+  password.focus();
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => {
+      const value = dialog.returnValue === "confirmed" ? password.value : "";
+      password.value = "";
+      resolve(value);
+    }, {once: true});
+  });
+}
+
 (() => {
   const byId = (id) => document.getElementById(id);
   const status = byId("message");
   const dialog = byId("maintenance-auth");
   const password = byId("maintenance-password");
 
-  function authorize(description) {
-    byId("maintenance-prompt").textContent = description;
-    password.value = "";
-    dialog.returnValue = "";
-    dialog.showModal();
-    password.focus();
-    return new Promise((resolve) => {
-      dialog.addEventListener("close", () => {
-        const value = dialog.returnValue === "confirmed" ? password.value : "";
-        password.value = "";
-        resolve(value);
-      }, {once: true});
-    });
-  }
 
   byId("maintenance-confirm").addEventListener("click", () => {
     if (password.value) dialog.close("confirmed");
@@ -59,7 +62,7 @@
   }
 
   async function download(url, reason) {
-    const secret = await authorize(reason);
+    const secret = await authorizeMaintenance(reason);
     if (!secret) return;
     const {download} = await request(url, {method: "POST", headers: {"X-Htool-Password": encodeURIComponent(secret)}});
     const link = document.createElement("a");
@@ -226,7 +229,7 @@
       proxySave.disabled = true;
       proxyStatus.textContent = "";
       try {
-        const secret = await authorize("修改固件更新使用的连接。");
+        const secret = await authorizeMaintenance("修改固件更新使用的连接。");
         if (!secret) return;
         const saved = await request(root + "/proxy", {
           method: "POST",
@@ -257,7 +260,7 @@
       busy = true;
       updateButtons();
       try {
-        const password = passwordPrompt ? await authorize(passwordPrompt) : "";
+        const password = passwordPrompt ? await authorizeMaintenance(passwordPrompt) : "";
         if (passwordPrompt && !password) return;
         detail.hidden = true;
         if (action === "preflight" || action === "stage") renderOTA({version, phase: "checking"});
@@ -306,7 +309,7 @@
     candidate.addEventListener("firmware-candidate-changed", updateButtons);
     retryPanel.addEventListener("click", async () => {
       try {
-        const password = await authorize("授权重试恢复 1Panel 服务。");
+        const password = await authorizeMaintenance("授权重试恢复 1Panel 服务。");
         if (!password) return;
         retryPanel.disabled = true;
         const result = await request(root + "/retry-panel", {method: "POST",
@@ -500,7 +503,7 @@
     handle("restore-upload", async () => {
       const file = byId("restore-file").files[0];
       if (!file) throw new Error("请先选择归档。");
-      const secret = await authorize("上传并校验归档。预览完成后再选择要还原的数据。");
+      const secret = await authorizeMaintenance("上传并校验归档。预览完成后再选择要还原的数据。");
       if (!secret) return;
       const progress = byId("restore-progress");
       progress.value = 0;
@@ -529,7 +532,7 @@
     handle("restore-start", async () => {
       const selected = Array.from(byId("restore-items").querySelectorAll("input:checked"), (item) => item.value);
       if (!uploaded || !selected.length) throw new Error("请选择需要还原的条目。");
-      const secret = await authorize("按预览还原 " + selected.length + " 个条目。必要时会暂停业务服务。");
+      const secret = await authorizeMaintenance("按预览还原 " + selected.length + " 个条目。必要时会暂停业务服务。");
       if (!secret) return;
       const job = await request("/api/v1/storage/restore", {
         method: "POST", headers: {"X-Htool-Password": encodeURIComponent(secret), "Content-Type": "application/json"},
@@ -563,7 +566,7 @@
       if (!resetConfirmation || !backupVerified || phrase !== "恢复出厂") {
         throw new Error("请确认外部备份并输入「恢复出厂」。");
       }
-      const secret = await authorize("设备将重启并清除清单中的数据。请输入管理员密码确认。");
+      const secret = await authorizeMaintenance("设备将重启并清除清单中的数据。请输入管理员密码确认。");
       if (!secret) return;
       const confirmation = resetConfirmation;
       resetConfirmation = "";
@@ -607,7 +610,7 @@
           remove.textContent = "删除暂存归档";
           remove.addEventListener("click", async () => {
             try {
-              const secret = await authorize("删除设备上的暂存归档。电脑上的备份会保留。");
+              const secret = await authorizeMaintenance("删除设备上的暂存归档。电脑上的备份会保留。");
               if (!secret) return;
               await request("/api/v1/storage/discard?id=" + encodeURIComponent(task.id),
                 {method:"POST", headers:{"X-Htool-Password": encodeURIComponent(secret)}});
@@ -632,7 +635,7 @@
               const plan = await request("/api/v1/storage/cleanup-preview?id=" + id);
               const paths = plan.copies.map((copy) => copy.path);
               const note = paths.length ? "将永久清理以下旧副本，请先核验当前数据：" + paths.join("、") : "旧副本已不在设备上。确认移除任务中的旧副本记录。";
-              const secret = await authorize(note);
+              const secret = await authorizeMaintenance(note);
               if (!secret) return;
               const result = await request("/api/v1/storage/cleanup?id=" + id + "&key=" + encodeURIComponent(plan.confirmation),
                 {method:"POST", headers:{"X-Htool-Password": encodeURIComponent(secret)}});
@@ -698,7 +701,7 @@
     handle("log-clear", async () => {
       const plan = await request("/api/v1/logs/clear-preview");
       if (!plan.count) { status.textContent = "没有可清除的受管日志。"; return; }
-      const secret = await authorize("将清除 " + plan.count + " 条受管日志，约 " + plan.bytes +
+      const secret = await authorizeMaintenance("将清除 " + plan.count + " 条受管日志，约 " + plan.bytes +
         " 字节。可以先取消并备份日志。");
       if (!secret) return;
       const result = await request("/api/v1/logs/clear?key=" + encodeURIComponent(plan.key),

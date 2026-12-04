@@ -82,5 +82,5 @@ run_apt() {
 }
 
 run_apt update update
-run_apt install install -y --no-install-recommends docker-compose-v2 zstd
+run_apt install install -y --no-install-recommends docker-compose-v2 zstd wpasupplicant curl
 chroot "$rootfs" /usr/bin/docker compose version

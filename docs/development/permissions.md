@@ -50,4 +50,4 @@ journalctl -u containerd.service -u docker.service -b
 
 ### 首刷与升级后的扩容及权限复核
 
-在两套固件分别执行首刷和一次 OTA，使用 `lsblk -b` 对照 `df -h /` 和 `df -h /userdata`，并检查 `journalctl -b -u systemd-growfs-root.service`。根 ext4 应使用固定根分区容量。另以 root 拥有、业务组可写的 `/srv` 配置执行备份和还原，核对顶层属组、权限和 ACL 仍使用还原目标的策略，下级文件按归档恢复。
+在两套固件分别执行首刷和一次 OTA，使用 `lsblk -b` 对照 `df -h /` 和 `df -h /userdata`，并检查 `journalctl -b -u systemd-growfs-root.service`。共享 ext4 应扩展到 GPT 中 `rootfs` 分区的实际容量，挂载于 `/run/houzzkit/sysroot`。用 `findmnt -o TARGET,SOURCE,FSROOT,FSTYPE,OPTIONS` 核对当前系统来自已确认的部署目录、`/userdata` 来自共享用户目录，且两者使用同一个 ext4。核对 `/userdata` 可写并带有 `nodev,nosuid`，OTA 前后用户目录及数据属主保持一致；系统部署、用户数据与 OTA 暂存共用可用空间，不为它们分别预留固定分区容量。另以 root 拥有、业务组可写的 `/srv` 配置执行备份和还原，核对顶层属组、权限和 ACL 仍使用还原目标的策略，下级文件按归档恢复。

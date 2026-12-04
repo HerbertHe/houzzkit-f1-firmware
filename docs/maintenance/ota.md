@@ -5,12 +5,10 @@ Ubuntu 和 Armbian 的首发固件都采用 `rockchip-gpt-directory-ota-v2`。�
 ## 磁盘和事务
 
 - Rockchip 引导、256 MiB boot、独立 Recovery、冗余控制区继续存在。256 MiB boot 的打包检查为两组启动文件和 ext4 余量留出空间。
-- GPT 的最后一个分区是共享 ext4。initramfs 从核验过的 eMMC 挂载该分区，按控制记录启动 `deployments/<发行序号>`，将共享目录以 `nodev,nosuid` 绑定成 `/userdata`。
+- GPT 的最后一个分区是共享 ext4。initramfs 从核验过的 eMMC 挂载该分区，按控制记录启动 `deployments/<部署 ID>`，将共享目录以 `nodev,nosuid` 绑定成 `/userdata`。
 - 构建产生配套的 `boot.tar`、`rootfs.tar` 及正式发布清单，清单声明归档大小、候选部署和 inode 预算。版本号、发行版、布局及资产摘要在解包前校验。
 - 解包阶段保留两个私有候选目录。只有配置回放和两组文件落盘完成后，控制区才进入试启动。试启动不启用生产容器写入。确认成功后启动容器并释放旧版本占用，回滚后清理候选版本。
-- 账号、凭据、家目录、硬件映射、日志和业务数据沿用共享目录。受管网络和 Docker 配置随候选部署回放。用户新增 APT 软件从工作台查看，并由管理员在新部署中重新安装。
-
-扩大 boot 后，Recovery、backup、ota-control 和 rootfs 的起始扇区同步后移 128 MiB。旧 128 MiB boot 布局的设备需要备份数据并通过 USB 整包重新刷入，才能获得新的分区容量。
+- 账号、凭据、家目录、日志和业务数据沿用共享目录。受管网络和 Docker 配置随候选部署回放。用户新增 APT 软件从工作台查看，并由管理员在新部署中重新安装。
 
 网页上传、直连 DHCP 和同版本重装的操作见 [F1 网页 Recovery](recovery.md)。原始分区写入方案归档于 [固定分区 OTA 历史设计](../roadmap/historical-ota.md)。
 

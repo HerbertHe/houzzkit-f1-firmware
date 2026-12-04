@@ -4,6 +4,8 @@
 
 ## 2026-12-04
 
+- 同步 Armbian 适配与权限验收中的共享 ext4、目录式 OTA 和扩容说明，明确 SSD 迁移仍属后续计划；移除过期的 Zigbee 别名验收及旧 boot 布局迁移说明。
+
 - 文档改用 VitePress，按使用、维护、开发及历史资料重组，新增双版硬件支持与验证表。文档 workflow 按改动构建，main 的构建产物同步到 gh-pages 并部署 Pages。
 
 - 工作台「数据与存储」新增 TF 卡与 U 盘分区发现、挂载和安全卸载。Ubuntu 和 Armbian 交付相同的板载 Realtek 蓝牙驱动、固件和 BlueZ 启动策略，目录式 OTA 保留新产生的蓝牙配对数据。

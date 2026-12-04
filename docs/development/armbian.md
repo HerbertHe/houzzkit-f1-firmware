@@ -4,7 +4,7 @@
 本文包含实现约束和验收计划。日常操作请从[使用指南](../guide/introduction.md)开始。
 :::
 
-仓库已提供 Armbian Noble 的 Rockchip USB 整包和目录式 OTA 构建入口。下面保留部署与实机验收要求，常规使用见 [README](../guide/introduction.md) 与 [目录式 OTA](../maintenance/ota.md)。
+仓库已提供 Armbian Noble 的 Rockchip USB 整包和目录式 OTA 构建入口。下面保留部署与实机验收要求，常规使用见[使用指南](../guide/introduction.md) 与 [目录式 OTA](../maintenance/ota.md)。
 
 ## 1. 目标系统
 
@@ -36,7 +36,7 @@
 | PCIe / NVMe | 保留 regulator、复位 GPIO、PHY、pinctrl 和 NVMe 驱动。实测 M.2 插槽对应的控制器及链路，不以 DTS 节点名推断插槽速率 | `lspci -nn`、`lsblk`、`nvme list`、重启和冷启动 |
 | 双以太网 | 保留两路 GMAC、PHY、时钟与复位。以接口持久标识配置网络 | `ip -br link`、`ethtool`，两个端口分别连通 |
 | HDMI | 保留 Rockchip DRM、fbcon 和 `console=tty0`，启用 `getty@tty1.service`。串口控制台使用板上实测参数 | 接 HDMI 后出现 TTY 并可登录，默认目标为 `multi-user.target` |
-| Zigbee / 蓝牙 | 在现有系统采集设备枚举，确认实际芯片、USB VID/PID 或 UART、协调器协议和蓝牙固件。保留实际所需 UART/USB 串口驱动、固件和 hci 初始化 | 查看 `lsusb`、`/dev/serial/by-id`、`dmesg`、`bluetoothctl list`；板载 UART 按实测建立稳定设备名 |
+| Zigbee / 蓝牙 | 在现有系统采集设备枚举，确认实际芯片、USB VID/PID 或 UART、协调器协议和蓝牙固件。保留实际所需 UART/USB 串口驱动、固件和 hci 初始化 | 查看 `lsusb`、`/dev/serial/by-id`、`dmesg`、`bluetoothctl list`；Zigbee 核对固定 `/dev/ttyUSB0`，J22 按[串口表](../guide/serial.md)核对 |
 
 保留 ext4、overlayfs、namespace、内存 cgroup、容器联网与 `json-file` 运行所需的内核支持。ZRAM 和 LZ4 必须以目标镜像的实际内核配置和运行结果验收。相关板级源文件见 [F1 DTS](https://github.com/HerbertHe/houzzkit-f1-firmware/blob/main/houzzkit-f1-bsp-k6199/kernel-6.1/arch/arm64/boot/dts/rockchip/rk3568-jl-rm01.dtsi) 和 [F1 内核配置](https://github.com/HerbertHe/houzzkit-f1-firmware/blob/main/houzzkit-f1-bsp-k6199/kernel-6.1/arch/arm64/configs/jl_v1_linux_defconfig)。
 
@@ -46,21 +46,21 @@
 
 1. 使用固定版本的 Armbian Build Framework 生成 Noble ARM64 Minimal 根文件系统。将保留 UID/GID、权限、链接和扩展属性的文件树送入 F1 构建流程，并生成经 `e2fsck -fn` 验证的 ext4 分区镜像。输入是 Armbian 根文件系统，输出是 F1 专用整包。
 2. 沿用 F1 BSP 的 Loader、U-Boot、板级 DTB、Recovery 和打包工具。对齐 eMMC `boot` 分区的 extlinux 配置、实际内核和 initramfs、Armbian 的 `/lib/modules/<kernel-release>`，核对根设备标识与 Rockchip 分区表指向同一 eMMC `rootfs` 分区。保留物理串口及 HDMI TTY 以便验证冷启动。
-3. 通过 F1 BSP 预构建 rootfs 接口接入 Armbian ext4，仅在 Armbian 构建入口中选择这一输入。沿用 BSP 的包清单及 `afptool` / `rkImageMaker` 流程，生成包含 Loader、分区表、U-Boot、`boot.img`、`recovery.img`、`misc.img` 和 `rootfs.img` 的 Rockchip `update.img`。检查各分区镜像尺寸、分区范围、包清单、`RKFW` 头和 SHA-256。现有 Rockchip 布局将剩余空间分给 `userdata`，如需为系统维护增加根分区空间，应显式调整并检查边界，不能直接假定 `/` 会用满 eMMC。
+3. 通过 F1 BSP 预构建 rootfs 接口接入 Armbian ext4，仅在 Armbian 构建入口中选择这一输入。沿用 BSP 的包清单及 `afptool` / `rkImageMaker` 流程，生成包含 Loader、分区表、U-Boot、`boot.img`、`recovery.img`、`misc.img` 和 `rootfs.img` 的 Rockchip `update.img`。检查各分区镜像尺寸、分区范围、包清单、`RKFW` 头和 SHA-256。当前目录式 OTA 布局将引导与 Recovery 等固定分区之外的剩余 eMMC 空间分给共享 ext4 `rootfs`。系统位于 `deployments/<部署 ID>`，共享用户目录绑定为 `/userdata`，两者共用容量。首次启动通过 `systemd-growfs-root.service` 扩展 `/run/houzzkit/sysroot` 上的共享 ext4；容量验收应对照实际 GPT 和文件系统大小。
 4. 验证无令牌或通用私钥进入镜像。首次启动生成每台设备独立的 SSH 主机密钥。用户通过 [htool 网页首启](../guide/first-boot.md)设置管理员密码和普通 SSH 账号。锁定 BSP 内核、DTB 和 U-Boot 的升级来源，整套升级先验证配套性。
 
 ### 刷写端
 
 1. 备份设备上已有的系统和数据。准备 F1 专用的 Armbian 正式整包，核对校验值并解压为 `.img`。
-2. 按 [README 刷机前准备](../guide/introduction.md) 将 F1 通过 USB OTG 接到电脑，进入 LOADER，或在系统无法启动时进入 MASKROM。
+2. 按[刷机教程](../guide/flashing.md) 将 F1 通过 USB OTG 接到电脑，进入 LOADER，或在系统无法启动时进入 MASKROM。
 3. 在 Windows RKDevTool 选择 **升级固件** 并加载 Armbian 的 Rockchip 整包，或在 macOS 通过 Rockchip `upgrade_tool uf` 刷写。第三方 macOS 图形工具需单独完成 F1 实机兼容验收。
 4. 刷写后关闭供电，保持 TF 插槽和 NVMe 插槽为空，再重新上电。用 `findmnt -no SOURCE,FSTYPE /`、`lsblk -f` 核对根分区来自 eMMC，用串口日志检查实际从 eMMC 的 `boot` 分区加载，并验证 SSH、HDMI TTY 和双网口。BSP 的 `boot` 分区是否在运行中挂载为 `/boot`，由升级机制明确规定并同步到 `fstab`，避免更新写到错误位置。
 
-首版发布门槛是从 LOADER 和 MASKROM 完成 USB 整包刷写，并确认无 TF 卡、无 SSD 时可从 eMMC 冷启动。保留原厂整包作为恢复介质。将 **至少 8 GiB 根分区可用空间**作为部署 SSD 模式后的容量验收目标。
+首版发布门槛是从 LOADER 和 MASKROM 完成 USB 整包刷写，并确认无 TF 卡、无 SSD 时可从 eMMC 冷启动。保留原厂整包作为恢复介质。记录共享 ext4 的实际可用空间和 inode；OTA 所需空间按对应版本清单和设备预检结果判断，不使用固定的根分区可用容量门槛。
 
 ## 4. 阶段三：可选 SSD 数据盘与迁移
 
-下述 SSD 迁移和四项应用编排是部署与验收方案，基础固件提供 Docker 和 Compose，刷入后由用户执行配置。
+本节是后续 SSD 方案，当前工作台尚未提供 SSD 初始化或 Docker 数据迁移。基础固件提供 Docker 和 Compose；以下挂载及迁移步骤用于后续实现与验收，日常使用见[数据与存储](../maintenance/storage.md)。
 
 | 模式 | Docker 与应用数据 | SSD 故障行为 |
 | --- | --- | --- |
@@ -100,7 +100,7 @@ Docker `data-root` 只影响引擎自身的数据。使用 containerd image stor
 | --- | --- | --- |
 | Home Assistant | `ghcr.io/home-assistant/home-assistant`，1536 MiB | 默认 bridge，显式发布局域网端口。应用目录 `ha/config`。Recorder 设置 `commit_interval: 30`、`auto_purge: true`、`auto_repack: true`，给出按实际实体填写的 `exclude.entity_globs` 示例。Bridge 内使用 MQTT，其他依赖组播发现的集成单独验收。 |
 | Mosquitto | `eclipse-mosquitto`，128 MiB | 用户名、密码和 ACL 由首次部署生成，持久化配置和数据。默认只在应用 bridge 内向 HA 和 Z2M 提供 MQTT，不启用 WebSocket。 |
-| Zigbee2MQTT | `ghcr.io/koenkk/zigbee2mqtt`，256 MiB | 应用目录 `zigbee2mqtt/data`。用稳定设备节点映射独占协调器，设备协议按实际芯片配置，开启 HA 的 MQTT discovery。 |
+| Zigbee2MQTT | `ghcr.io/koenkk/zigbee2mqtt`，256 MiB | 应用目录 `zigbee2mqtt/data`。用 `/dev/ttyUSB0` 直通并独占协调器，设备协议按实际芯片配置，开启 HA 的 MQTT discovery。 |
 | 1Panel（可选） | 用户自行安装，容器部署建议 256 MiB | 部署前核对 ARM64 兼容性和持久化目录。容器部署仅开放局域网管理端口，关闭 `privileged`。如需 Docker 管理，授权宿主 socket 等同于授予宿主管理能力，需在部署时显式启用。核心栈仍由独立 Compose 项目编排。 |
 
 单个协调器由 Z2M 使用。HA 的直通需求若改为启用 ZHA，则需第二个独立协调器。默认配置不启用非必要的高频轮询。局域网访问通过 Avahi 的 `houzzkit.local` 配合应用实际端口，按需增加 `_http._tcp` 服务公告。 [Zigbee2MQTT 协调器限制](https://www.zigbee2mqtt.io/guide/faq/) · [HA Recorder](https://www.home-assistant.io/integrations/recorder/) · [Docker 安全模型](https://docs.docker.com/engine/security/)

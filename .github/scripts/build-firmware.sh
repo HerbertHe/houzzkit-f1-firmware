@@ -471,6 +471,25 @@ fi
 
 (
   cd "$sdk"
+  if [[ "$HOUZZKIT_OTA_LAYOUT" == directory ]]; then
+    # Full USB images already contain a confirmed deployment. Clear the
+    # default bootloader message while retaining the BSP misc image size.
+    export HOUZZKIT_DIRECTORY_MISC_IMAGE="$RUNNER_TEMP/directory-misc.img"
+    python3 - "$images/wipe_all-misc.img" "$HOUZZKIT_DIRECTORY_MISC_IMAGE" <<'PY_MISC_SEED'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+data = bytearray(path.read_bytes())
+offset, size = 0x4000, 2048
+if len(data) < offset + size or data[offset:offset + 32].split(b"\0", 1)[0] != b"boot-recovery":
+    raise SystemExit("Unexpected BSP misc bootloader message layout")
+if not data[offset + 64:offset + size].startswith(b"recovery\n--wipe_all"):
+    raise SystemExit("Unexpected BSP misc recovery arguments")
+data[offset:offset + size] = bytes(size)
+Path(sys.argv[2]).write_bytes(data)
+PY_MISC_SEED
+  fi
   ./build.sh "$defconfig"
   ./build.sh all </dev/null
   [[ "$(cat kernel/include/config/kernel.release)" == "$kernel_release" ]] ||
@@ -575,6 +594,29 @@ fi
   # The BSP publishes this path as a symlink. zstd expects a regular file.
   image=$(realpath "$image")
   [[ "$(head -c 4 "$image")" == RKFW ]] || fail "Invalid Rockchip firmware header: $image"
+  if [[ "$HOUZZKIT_OTA_LAYOUT" == directory ]]; then
+    cmp -s "$HOUZZKIT_DIRECTORY_MISC_IMAGE" "$pack_dir/misc.img" || fail "BSP packed a different misc image"
+    python3 - "$image" "$HOUZZKIT_DIRECTORY_MISC_IMAGE" <<'PY_MISC_VERIFY'
+import mmap
+from pathlib import Path
+import struct
+import sys
+
+expected = Path(sys.argv[2]).read_bytes()
+with Path(sys.argv[1]).open("rb") as source, mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as image:
+    archive = image.find(b"RKAF", 0, min(len(image), 4 * 1024 * 1024))
+    if archive < 0:
+        raise SystemExit("Missing RKAF archive in the USB image")
+    matches = []
+    for index in range(16):
+        entry = archive + 140 + index * 112
+        if image[entry:entry + 32].split(b"\0", 1)[0] == b"misc":
+            offset, _, _, size = struct.unpack_from("<4I", image, entry + 96)
+            matches.append(image[archive + offset:archive + offset + size])
+    if matches != [expected]:
+        raise SystemExit("USB image misc does not match the verified normal-boot seed")
+PY_MISC_VERIFY
+  fi
   compressed="$RUNNER_TEMP/houzzkit-firmware.img.zst"
   zstd -T0 -6 "$image" -o "$compressed"
   zstd -t "$compressed"

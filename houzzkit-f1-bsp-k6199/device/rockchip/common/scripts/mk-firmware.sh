@@ -93,7 +93,11 @@ build_firmware()
 	fi
 	link_image "$CHIP_DIR/$RK_PARAMETER" "$RK_FIRMWARE_DIR/parameter.txt"
 
-	if [ "$RK_MISC_IMG" ]; then
+	if [ "${HOUZZKIT_OTA_LAYOUT:-partition}" = directory ]; then
+		[ -s "${HOUZZKIT_DIRECTORY_MISC_IMAGE:-}" ] ||
+			fatal "Missing directory misc image"
+		link_image "$HOUZZKIT_DIRECTORY_MISC_IMAGE" "$RK_FIRMWARE_DIR/misc.img"
+	elif [ "$RK_MISC_IMG" ]; then
 		link_image "$RK_IMAGE_DIR/$RK_MISC_IMG" \
 			"$RK_FIRMWARE_DIR/misc.img"
 	fi

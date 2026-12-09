@@ -96,7 +96,7 @@ if [[ "$storage_profile" == userdata ]]; then
       ln -s -- "$destination" "$rootfs$path"
     fi
   done
-  for service in htool-account htoold htool-hardware htool-maintenance ssh 1panel 1panel-core 1panel-agent; do
+  for service in htool-account htoold htool-maintenance ssh 1panel 1panel-core 1panel-agent; do
     install -d -m 0755 "$rootfs/etc/systemd/system/$service.service.d"
     cat > "$rootfs/etc/systemd/system/$service.service.d/50-userdata-identity.conf" <<'EOF'
 [Unit]
@@ -120,9 +120,13 @@ EOF
 Environment=HTOOL_WEB_IDENTITY=$identity/web
 ReadWritePaths=$identity/web
 EOF
-  cat >> "$rootfs/etc/systemd/system/htool-hardware.service.d/50-userdata-identity.conf" <<'EOF'
+  install -d -m 0755 "$rootfs/etc/systemd/system/htool-hardware.service.d"
+  cat > "$rootfs/etc/systemd/system/htool-hardware.service.d/50-userdata-identity.conf" <<'EOF'
+[Unit]
+After=htool-userdata-identity.service
+
 [Service]
-ReadWritePaths=/userdata/.houzzkit-logs/hardware
+ReadWritePaths=-/userdata/.houzzkit-logs/hardware
 EOF
   cat >> "$rootfs/etc/systemd/system/ssh.service.d/50-userdata-identity.conf" <<EOF
 [Service]
@@ -137,6 +141,15 @@ EOF
   systemctl --root="$rootfs" enable htool-userdata-identity.service
 fi
 systemctl --root="$rootfs" enable bluetooth.service avahi-daemon.service htool-account.socket htool-web.socket htool-redirect.socket htool-hardware.socket htool-maintenance.socket htool-maintenance.service htool-firmware-check.socket htool-factory-reset.service htool-restore-recovery.service htoold.service htool-hardware.service houzzkit-ethernet-tuning.service htool-wifi-failover.service
+
+# Keep the startup diagnostics in the journal and on the physical console.
+install -d -m 0755 "$rootfs/etc/systemd/system.conf.d"
+printf '[Manager]\nShowStatus=yes\n' > "$rootfs/etc/systemd/system.conf.d/60-houzzkit-console.conf"
+for service in htool-userdata-identity htool-hardware htool-factory-reset htool-ota-confirm htool-ota-trial-deadline htoold bluetooth systemd-networkd ssh; do
+  install -d -m 0755 "$rootfs/etc/systemd/system/$service.service.d"
+  printf '[Service]\nStandardOutput=journal+console\nStandardError=journal+console\n' > \
+    "$rootfs/etc/systemd/system/$service.service.d/60-houzzkit-console.conf"
+done
 
 if [[ -n "$ota_binary" ]]; then
   install -D -m 0755 "$ota_binary" "$rootfs/usr/local/bin/htool-ota"

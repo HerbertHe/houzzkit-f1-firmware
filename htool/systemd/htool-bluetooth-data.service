@@ -1,0 +1,11 @@
+[Unit]
+Description=Prepare Houzzkit Bluetooth pairing storage
+RequiresMountsFor=/userdata
+After=htool-factory-reset.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/htoold check-bluetooth-userdata
+TimeoutStartSec=10s
+StandardOutput=journal+console
+StandardError=journal+console

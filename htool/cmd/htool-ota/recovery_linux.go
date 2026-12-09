@@ -469,11 +469,12 @@ func confirmCanceledWrite(control *os.File, ready otarecovery.BootRecord) error 
 }
 
 func recoveryInit() error {
+	fmt.Fprintln(os.Stderr, "F1 initramfs: starting, mounting proc/sys/dev")
 	for _, m := range []struct{ source, target, kind string }{
 		{"proc", "/proc", "proc"}, {"sysfs", "/sys", "sysfs"}, {"devtmpfs", "/dev", "devtmpfs"},
 	} {
 		if err := syscall.Mount(m.source, m.target, m.kind, 0, ""); err != nil && !errors.Is(err, syscall.EBUSY) {
-			return err
+			return fmt.Errorf("mount %s: %w", m.target, err)
 		}
 	}
 	_ = os.Setenv("PATH", "/usr/bin:/usr/sbin")
@@ -500,6 +501,7 @@ func recoveryInit() error {
 		}
 		return nil
 	}
+	fmt.Fprintln(os.Stderr, "F1 Recovery: locating OTA control partition")
 	discovery, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	for discovery.Err() == nil {
@@ -526,6 +528,7 @@ func recoveryInit() error {
 		manual = slices.Contains(strings.Fields(string(cmdline)), "houzzkit.web-recovery=1")
 	}
 	if diskErr == nil {
+		fmt.Fprintf(os.Stderr, "F1 Recovery: directory layout on %s, manual=%t\n", disk.root.Parent, manual)
 		err = runDirectoryRecovery(disk, manual)
 	} else if errors.Is(diskErr, os.ErrNotExist) {
 		err = runRecoveryOTA(ctx)

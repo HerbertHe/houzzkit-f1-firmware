@@ -23,21 +23,28 @@ void houzzkit_ota_bootcmd(bool recovery)
 {
 	disk_partition_t boot, root;
 	struct blk_desc *desc = rockchip_get_bootdev();
-	char command[180];
+	char command[256];
 	int index;
 
-	if (!desc)
+	if (!desc) {
+		puts("F1 boot: boot device unavailable\n");
 		return;
+	}
 	if (part_get_info_by_name_strict(desc, "rootfs", &root) < 0 &&
-	    part_get_info_by_name_strict(desc, "rootfs:grow", &root) < 0)
+	    part_get_info_by_name_strict(desc, "rootfs:grow", &root) < 0) {
+		puts("F1 boot: rootfs partition not found\n");
 		return;
-	if (strcmp(root.uuid, "614e0000-0000-4b53-8000-1d28000054aa"))
+	}
+	if (strcmp(root.uuid, "614e0000-0000-4b53-8000-1d28000054aa")) {
+		puts("F1 boot: rootfs PARTUUID does not match directory OTA\n");
 		return;
+	}
 	if (recovery || !f1_ota_sequence) {
 		const char *mode = env_get("reboot_mode");
 		bool key = mode && !strcmp(mode, "recovery-key");
 
 		env_set("reboot_mode", "recovery");
+		printf("F1 boot: loading Recovery FIT (manual=%u)\n", (unsigned int)key);
 		if (key)
 			env_set("bootcmd", "setenv bootargs ${bootargs} houzzkit.web-recovery=1; boot_fit; download");
 		else
@@ -48,11 +55,14 @@ void houzzkit_ota_bootcmd(bool recovery)
 	if (index < 0)
 		index = part_get_info_by_name_strict(desc, "boot:bootable", &boot);
 	if (index < 0) {
+		puts("F1 boot: boot partition missing, entering USB download\n");
 		env_set("bootcmd", "download");
 		return;
 	}
+	printf("F1 boot: mmc %x:%x deployment=%llu, loading extlinux.conf\n",
+	       desc->devnum, index, (unsigned long long)f1_ota_sequence);
 	snprintf(command, sizeof(command),
-		 "sysboot mmc %x:%x any ${pxefile_addr_r} /deployments/%llu/extlinux.conf; setenv reboot_mode recovery; boot_fit; download",
+		 "sysboot mmc %x:%x any ${pxefile_addr_r} /deployments/%llu/extlinux.conf; echo F1 boot: sysboot returned; setenv reboot_mode recovery; boot_fit; download",
 		 desc->devnum, index, (unsigned long long)f1_ota_sequence);
 	env_set("bootcmd", command);
 }
@@ -87,6 +97,7 @@ static int f1_ota_select(struct blk_desc *desc, struct mmc *mmc,
 	u32 older, newer, phase;
 	lbaint_t destination;
 	int selected = BOOT_MODE_RECOVERY;
+	const char *reason = "allocate boot control buffers";
 	int slot;
 
 	records[0] = memalign(ARCH_DMA_MINALIGN, F1_OTA_BLKSZ);
@@ -94,14 +105,18 @@ static int f1_ota_select(struct blk_desc *desc, struct mmc *mmc,
 	verify = memalign(ARCH_DMA_MINALIGN, F1_OTA_BLKSZ);
 	if (!records[0] || !records[1] || !verify)
 		goto out;
+	reason = "read boot control slots";
 	if (blk_dread(desc, part->start, 1, records[0]) != 1 ||
-	    blk_dread(desc, part->start + F1_OTA_SECOND_SLOT, 1, records[1]) != 1 ||
-	    !f1_ota_record_valid(records[0]) || !f1_ota_record_valid(records[1]))
+	    blk_dread(desc, part->start + F1_OTA_SECOND_SLOT, 1, records[1]) != 1)
+		goto out;
+	reason = "validate boot control slot CRC and fields";
+	if (!f1_ota_record_valid(records[0]) || !f1_ota_record_valid(records[1]))
 		goto out;
 
 	older = get_unaligned_le32(records[0] + 12);
 	newer = get_unaligned_le32(records[1] + 12);
 	slot = newer > older;
+	reason = "compare boot control generations";
 	if (older == newer) {
 		if (memcmp(records[0], records[1], F1_OTA_BLKSZ))
 			goto out;
@@ -110,17 +125,20 @@ static int f1_ota_select(struct blk_desc *desc, struct mmc *mmc,
 	}
 	current = records[slot];
 	phase = get_unaligned_le32(current + 16);
+	printf("F1 boot: control phase=%u, generation=%u\n", phase, get_unaligned_le32(current + 12));
 	if (phase == F1_OTA_CONFIRMED || phase == F1_OTA_RESTORED) {
 		f1_ota_sequence = get_unaligned_le64(current + 24);
 		selected = BOOT_MODE_NORMAL;
 		goto out;
 	}
+	reason = "control phase requires Recovery";
 	if (phase != F1_OTA_TRIAL)
 		goto out;
 
 	/* Consume the only trial before allowing a normal boot. A failed
 	 * write, cache check, or read-back keeps the boot in Recovery.
 	 */
+	reason = "validate trial generation and MMC cache state";
 	newer = get_unaligned_le32(current + 12);
 	if (newer == (u32)~0U || !mmc_ota_cache_disabled(mmc))
 		goto out;
@@ -129,17 +147,25 @@ static int f1_ota_select(struct blk_desc *desc, struct mmc *mmc,
 	put_unaligned_le32(crc32(0, current, F1_OTA_CRC_OFFSET),
 			   current + F1_OTA_CRC_OFFSET);
 	destination = part->start + (slot ? 0 : F1_OTA_SECOND_SLOT);
+	reason = "write trial-used control slot";
 	if (blk_dwrite(desc, destination, 1, current) != 1)
 		goto out;
 	blkcache_invalidate(desc->if_type, desc->devnum);
+	reason = "verify trial-used control slot";
 	if (blk_dread(desc, destination, 1, verify) != 1 ||
-	    memcmp(current, verify, F1_OTA_BLKSZ) || f1_trial_watchdog(true))
+	    memcmp(current, verify, F1_OTA_BLKSZ))
+		goto out;
+	reason = "arm trial watchdog";
+	if (f1_trial_watchdog(true))
 		goto out;
 	f1_ota_sequence = get_unaligned_le64(current + 32);
 	selected = BOOT_MODE_NORMAL;
 out:
-	if (selected == BOOT_MODE_RECOVERY)
-		f1_trial_watchdog(false);
+	if (selected == BOOT_MODE_RECOVERY) {
+		printf("F1 boot: Recovery selected at stage: %s\n", reason);
+		if (f1_trial_watchdog(false))
+			puts("F1 boot: could not stop trial watchdog\n");
+	}
 	free(verify);
 	free(records[1]);
 	free(records[0]);
@@ -161,14 +187,18 @@ int houzzkit_ota_boot_mode(void)
 	desc = rockchip_get_bootdev();
 	if (!desc || desc->if_type != IF_TYPE_MMC || desc->hwpart ||
 	    desc->part_type != PART_TYPE_EFI ||
-	    part_get_info_by_name_strict(desc, "ota-control", &part) < 0)
+	    part_get_info_by_name_strict(desc, "ota-control", &part) < 0) {
+		puts("F1 boot: eMMC GPT or ota-control unavailable\n");
 		return mode = BOOT_MODE_RECOVERY;
+	}
 
 	mmc = find_mmc_device(desc->devnum);
 	if (!mmc || !IS_MMC(mmc) || desc->blksz != F1_OTA_BLKSZ ||
 	    part.size <= F1_OTA_SECOND_SLOT ||
-	    part.start >= desc->lba || part.size > desc->lba - part.start)
+	    part.start >= desc->lba || part.size > desc->lba - part.start) {
+		puts("F1 boot: invalid eMMC or ota-control geometry\n");
 		return mode = BOOT_MODE_RECOVERY;
+	}
 
 	mode = f1_ota_select(desc, mmc, &part);
 	return mode;

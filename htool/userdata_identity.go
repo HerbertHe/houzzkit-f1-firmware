@@ -58,8 +58,11 @@ func prepareUserdataIdentity() error {
 		return err
 	}
 	root, data, err := resetFilesystem(mounts)
-	if err != nil || data.Target != "/userdata" || data.Source == root.Source && !sharedDirectoryData(root, data) {
-		return errors.New("identity storage requires the separate local eMMC userdata filesystem")
+	if err != nil {
+		return fmt.Errorf("validate userdata filesystem: %w", err)
+	}
+	if data.Target != "/userdata" || data.Source == root.Source && !sharedDirectoryData(root, data) {
+		return fmt.Errorf("identity requires local eMMC userdata (root=%q, userdata=%q)", root.Source, data.Source)
 	}
 	web, err := user.Lookup("htool")
 	if err != nil {
@@ -104,15 +107,13 @@ func prepareUserdataIdentity() error {
 	if err := checkSharedMachineID(); err != nil {
 		return err
 	}
-	if err := checkApplicationDir(userdataBluetooth, 0700, true); err != nil {
-		log.Printf("userdata Bluetooth directory: %v", err)
-	}
 	if err := prepareLogDirs(); err != nil {
 		log.Printf("userdata log directories: %v", err)
 	}
 	if err := prepareApplicationDirs(); err != nil {
 		log.Printf("userdata application directories: %v", err)
 	}
+	log.Print("F1 boot: shared identity ready")
 	return nil
 }
 

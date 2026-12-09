@@ -149,7 +149,14 @@ func checkDirectoryDeployment(root string, meta fwcheck.Metadata, id uint64) err
 	return nil
 }
 
-func directoryRootInit(seq uint64) error {
+func directoryRootInit(seq uint64) (err error) {
+	stage := "discover eMMC and validate GPT"
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("%s: %w", stage, err)
+		}
+	}()
+	fmt.Fprintf(os.Stderr, "F1 initramfs: deployment=%d, locating eMMC\n", seq)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	var disk directoryDisk
@@ -164,6 +171,8 @@ func directoryRootInit(seq uint64) error {
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
+	fmt.Fprintf(os.Stderr, "F1 initramfs: root=%s boot=%s control=%s\n", diskNode(disk.root), diskNode(disk.boot), diskNode(disk.control))
+	stage = "read and validate boot control"
 	control, err := os.Open(diskNode(disk.control))
 	if err != nil {
 		return err
@@ -177,6 +186,8 @@ func directoryRootInit(seq uint64) error {
 		record.Phase == otarecovery.BootTrialUsed && record.TrialSequence == seq) {
 		return errors.New("selected deployment does not match durable boot control")
 	}
+	fmt.Fprintf(os.Stderr, "F1 initramfs: boot control accepted, phase=%d\n", record.Phase)
+	stage = "mount shared ext4 sysroot"
 	const sysroot = "/sysroot"
 	if err := os.MkdirAll(sysroot, 0755); err != nil {
 		return err
@@ -184,6 +195,7 @@ func directoryRootInit(seq uint64) error {
 	if err := syscall.Mount(diskNode(disk.root), sysroot, "ext4", 0, ""); err != nil {
 		return err
 	}
+	stage = "validate deployment metadata and directories"
 	root := deploymentPath(sysroot, seq)
 	var meta fwcheck.Metadata
 	if err := readTrustedJSON(filepath.Join(root, firmwareMetadata), false, &meta); err != nil {
@@ -198,6 +210,7 @@ func directoryRootInit(seq uint64) error {
 			return fmt.Errorf("invalid boot directory %s", directory)
 		}
 	}
+	stage = "prepare deployment mounts"
 	if err := syscall.Mount(root, root, "", syscall.MS_BIND, ""); err != nil {
 		return err
 	}
@@ -224,6 +237,7 @@ func directoryRootInit(seq uint64) error {
 	if err := syscall.Mount(sysroot, physical, "", syscall.MS_BIND, ""); err != nil {
 		return err
 	}
+	stage = "bind shared userdata"
 	data := filepath.Join(root, "userdata")
 	if err := syscall.Mount(filepath.Join(sysroot, "userdata"), data, "", syscall.MS_BIND, ""); err != nil {
 		return err
@@ -231,6 +245,7 @@ func directoryRootInit(seq uint64) error {
 	if err := syscall.Mount("", data, "", syscall.MS_REMOUNT|syscall.MS_BIND|syscall.MS_NODEV|syscall.MS_NOSUID, ""); err != nil {
 		return err
 	}
+	stage = "mount boot read-only"
 	boot := filepath.Join(root, "boot")
 	if err := syscall.Mount(diskNode(disk.boot), boot, "ext4", syscall.MS_NODEV|syscall.MS_NOSUID, ""); err != nil {
 		return err
@@ -238,6 +253,7 @@ func directoryRootInit(seq uint64) error {
 	if err := syscall.Mount("", boot, "", syscall.MS_REMOUNT|syscall.MS_BIND|syscall.MS_RDONLY|syscall.MS_NODEV|syscall.MS_NOSUID, ""); err != nil {
 		return err
 	}
+	stage = "switch to deployment root"
 	for _, name := range []string{"proc", "sys", "dev"} {
 		if err := syscall.Mount("/"+name, filepath.Join(root, name), "", syscall.MS_MOVE, ""); err != nil {
 			return err
@@ -252,5 +268,7 @@ func directoryRootInit(seq uint64) error {
 	if err := syscall.Chroot("."); err != nil {
 		return err
 	}
+	stage = "execute /sbin/init"
+	fmt.Fprintln(os.Stderr, "F1 initramfs: handing off to /sbin/init")
 	return syscall.Exec("/sbin/init", []string{"/sbin/init"}, os.Environ())
 }

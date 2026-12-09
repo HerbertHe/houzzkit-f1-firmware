@@ -115,6 +115,7 @@ func runWeb(listener net.Listener) error {
 		MaxHeaderBytes:    8192,
 		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: deviceCertificates(identityDir)},
 	}
+	log.Print("F1 boot: starting workbench HTTPS listener")
 	return server.ServeTLS(listener, "", "")
 }
 
@@ -215,8 +216,9 @@ func main() {
 	}
 	if len(os.Args) == 2 && os.Args[1] == "check-bluetooth-userdata" {
 		if err := checkApplicationDir(userdataBluetooth, 0700, true); err != nil {
-			log.Fatal(err)
+			log.Fatalf("F1 boot: Bluetooth pairing storage unavailable: %v", err)
 		}
+		log.Print("F1 boot: Bluetooth pairing storage ready")
 		return
 	}
 	if len(os.Args) == 2 && os.Args[1] == "check-panel-userdata" {

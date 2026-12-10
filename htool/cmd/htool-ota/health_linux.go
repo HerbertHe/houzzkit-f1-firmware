@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -628,10 +629,21 @@ func trialDeadline() error {
 		return err
 	}
 	defer decision.Close()
+	seq, err := deploymentSequence()
+	if err != nil {
+		return err
+	}
 	record, err := otarecovery.ReadBootControl(control)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "F1 OTA deadline: cannot read boot control, requesting Recovery reboot: %v\n", err)
-	} else if record.Phase == otarecovery.BootTrialUsed {
+		// A read error alone must never reboot an otherwise working system.
+		// Use the boot-local marker only when initramfs verified this trial.
+		marker, markerErr := readSmall(directoryTrialMarker, 32)
+		if seq == 0 || markerErr != nil || string(marker) != strconv.FormatUint(seq, 10)+"\n" {
+			fmt.Fprintf(os.Stderr, "F1 OTA deadline: cannot read boot control; no verified trial for this boot: %v\n", err)
+			return nil
+		}
+		fmt.Fprintf(os.Stderr, "F1 OTA deadline: verified trial deployment=%d, requesting Recovery reboot after boot control error: %v\n", seq, err)
+	} else if record.Phase == otarecovery.BootTrialUsed && (seq == 0 || record.TrialSequence == seq) {
 		fmt.Fprintf(os.Stderr, "F1 OTA deadline: deployment=%d is still unconfirmed, requesting rollback reboot\n", record.TrialSequence)
 	} else {
 		return nil

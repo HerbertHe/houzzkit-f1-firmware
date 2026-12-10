@@ -20,6 +20,7 @@ import (
 
 const directoryRootUUID = "614e0000-0000-4b53-8000-1d28000054aa"
 const physicalRoot = "/run/houzzkit/sysroot"
+const directoryTrialMarker = "/run/houzzkit/ota-trial"
 
 type directoryDisk struct{ root, boot, control blockDevice }
 
@@ -230,6 +231,15 @@ func directoryRootInit(seq uint64) (err error) {
 	if err := os.Mkdir(filepath.Join(root, "run/houzzkit"), 0700); err != nil {
 		return err
 	}
+	// /run is a fresh tmpfs. Only the validated trial reaches systemd
+	// with this marker, including when boot control later becomes unreadable.
+	if record.Phase == otarecovery.BootTrialUsed {
+		stage = "record verified OTA trial"
+		if err := os.WriteFile(filepath.Join(root, directoryTrialMarker), []byte(strconv.FormatUint(seq, 10)+"\n"), 0600); err != nil {
+			return err
+		}
+	}
+	stage = "bind physical sysroot"
 	physical := filepath.Join(root, physicalRoot)
 	if err := os.Mkdir(physical, 0700); err != nil {
 		return err

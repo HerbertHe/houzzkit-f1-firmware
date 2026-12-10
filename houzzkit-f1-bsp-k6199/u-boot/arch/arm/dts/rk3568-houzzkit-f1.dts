@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-2.0+
+#include "rk3568-evb.dts"
+
+/* Keep the NPU rail available before Linux attaches the NPU IOMMU. */
+&i2c0 {
+	u-boot,dm-pre-reloc;
+	status = "okay";
+
+	pmic@20 {
+		compatible = "rockchip,rk809";
+		reg = <0x20>;
+		interrupt-parent = <&gpio0>;
+		interrupts = <RK_PA3 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&f1_npu_pmic_int>;
+		pmic-reset-func = <0>;
+		not-save-power-en = <1>;
+		u-boot,dm-pre-reloc;
+
+		regulators {
+			u-boot,dm-pre-reloc;
+
+			DCDC_REG4 {
+				regulator-name = "vdd_npu";
+				regulator-min-microvolt = <500000>;
+				regulator-max-microvolt = <1350000>;
+				regulator-init-microvolt = <900000>;
+				regulator-ramp-delay = <6001>;
+				regulator-boot-on;
+				regulator-always-on;
+				u-boot,dm-pre-reloc;
+			};
+		};
+	};
+};
+
+&i2c0_xfer {
+	u-boot,dm-pre-reloc;
+};
+
+&pinctrl {
+	f1-pmic {
+		f1_npu_pmic_int: pmic-int {
+			rockchip,pins = <0 RK_PA3 RK_FUNC_GPIO &pcfg_pull_up>;
+			u-boot,dm-pre-reloc;
+		};
+	};
+};

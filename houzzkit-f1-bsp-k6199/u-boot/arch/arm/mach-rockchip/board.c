@@ -602,6 +602,40 @@ static void board_debug_init(void)
 		printf("Cmd interface: disabled\n");
 }
 
+#if defined(CONFIG_HOUZZKIT_F1_OTA_BOOT) && defined(CONFIG_DM_REGULATOR)
+static void houzzkit_log_npu_supply(void)
+{
+	struct udevice *supply;
+	int ret, enabled, uv;
+
+	ret = regulator_get_by_platname("vdd_npu", &supply);
+	if (ret) {
+		printf("F1 boot: vdd_npu unavailable (%d)\n", ret);
+		return;
+	}
+
+	enabled = regulator_get_enable(supply);
+	uv = regulator_get_value(supply);
+	if (enabled != 1 || uv != 900000) {
+		ret = regulator_autoset_by_name("vdd_npu", &supply);
+		if (ret) {
+			printf("F1 boot: could not enable vdd_npu (%d)\n", ret);
+			return;
+		}
+		enabled = regulator_get_enable(supply);
+		uv = regulator_get_value(supply);
+	}
+
+	if (enabled != 1 || uv != 900000) {
+		printf("F1 boot: vdd_npu not ready (enable=%d, voltage=%d uV)\n",
+		       enabled, uv);
+		return;
+	}
+
+	puts("F1 boot: vdd_npu enabled at 900000 uV\n");
+}
+#endif
+
 int board_init(void)
 {
 	board_debug_init();
@@ -619,6 +653,9 @@ int board_init(void)
 	clks_probe();
 #ifdef CONFIG_DM_REGULATOR
 	regulators_enable_boot_on(is_hotkey(HK_REGULATOR));
+#ifdef CONFIG_HOUZZKIT_F1_OTA_BOOT
+	houzzkit_log_npu_supply();
+#endif
 #endif
 #ifdef CONFIG_ROCKCHIP_IO_DOMAIN
 	io_domain_init();
@@ -1539,4 +1576,3 @@ int ft_verify_fdt(void *fdt)
 #endif
 	return 1;
 }
-

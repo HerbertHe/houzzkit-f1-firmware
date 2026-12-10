@@ -119,7 +119,7 @@ case "$flavor" in
   *) fail "Unknown firmware variant: $flavor" ;;
 esac
 
-for tool in gcc python2 python3 jq dtc fakeroot hexdump zstd mke2fs e2fsck debugfs dumpe2fs \
+for tool in gcc python2 python3 jq dtc fdtget fakeroot hexdump zstd mke2fs e2fsck debugfs dumpe2fs \
   setcap systemctl systemd-sysusers update-alternatives /usr/bin/time; do
   command -v "$tool" >/dev/null || fail "Host build tool is missing: $tool"
 done
@@ -554,6 +554,35 @@ PY_MISC_SEED
       fail "Fixed OTA USB package is missing the boot control seed"
     grep -qx 'CONFIG_HOUZZKIT_F1_OTA_BOOT=y' u-boot/.config ||
       fail "OTA USB package uses U-Boot without persistent boot control"
+    grep -qx 'CONFIG_DEFAULT_DEVICE_TREE="rk3568-houzzkit-f1"' u-boot/.config ||
+      fail "OTA USB package uses the wrong U-Boot device tree"
+    for config in USING_KERNEL_DTB SYS_I2C_ROCKCHIP DM_PMIC PMIC_RK8XX DM_REGULATOR REGULATOR_RK8XX; do
+      grep -qx "CONFIG_${config}=y" u-boot/.config || fail "Missing U-Boot PMIC dependency: $config"
+    done
+    uboot_fit="$pack_dir/uboot.img"
+    require_file "$uboot_fit"
+    uboot_dtb="$RUNNER_TEMP/houzzkit-uboot-control.dtb"
+    dtb_position=$(fdtget -t u "$uboot_fit" /images/fdt data-position)
+    dtb_size=$(fdtget -t u "$uboot_fit" /images/fdt data-size)
+    [[ "$dtb_position" =~ ^[0-9]+$ && "$dtb_size" =~ ^[1-9][0-9]*$ ]] ||
+      fail "Invalid U-Boot FIT DTB extent"
+    ((dtb_position + dtb_size <= $(stat -c %s "$uboot_fit"))) ||
+      fail "U-Boot FIT device tree exceeds the image"
+    dd if="$uboot_fit" of="$uboot_dtb" bs=1 skip="$dtb_position" count="$dtb_size" status=none
+    npu_pmic=/i2c@fdd40000/pmic@20
+    npu_regulator="$npu_pmic/regulators/DCDC_REG4"
+    [[ "$(fdtget "$uboot_dtb" /i2c@fdd40000 status)" == okay &&
+       "$(fdtget "$uboot_dtb" "$npu_pmic" compatible)" == rockchip,rk809 &&
+       "$(fdtget -t x "$uboot_dtb" "$npu_pmic" reg)" == 20 &&
+       "$(fdtget -t u "$uboot_dtb" "$npu_pmic" interrupts)" == "3 8" &&
+       "$(fdtget "$uboot_dtb" "$npu_regulator" regulator-name)" == vdd_npu &&
+       "$(fdtget -t u "$uboot_dtb" "$npu_regulator" regulator-init-microvolt)" == 900000 ]] &&
+      fdtget "$uboot_dtb" "$npu_pmic" interrupt-parent >/dev/null &&
+      fdtget "$uboot_dtb" /pinctrl/gpio@fdd60000 gpio-controller >/dev/null &&
+      fdtget "$uboot_dtb" /pinctrl/f1-pmic/pmic-int rockchip,pins >/dev/null &&
+      fdtget "$uboot_dtb" "$npu_regulator" regulator-boot-on >/dev/null &&
+      fdtget "$uboot_dtb" "$npu_regulator" regulator-always-on >/dev/null ||
+      fail "Packed U-Boot FIT is missing the F1 NPU regulator configuration"
   fi
   if [[ "$HOUZZKIT_FIXED_GPT" == 1 && "$HOUZZKIT_OTA_LAYOUT" != directory ]]; then
     [[ "$pack_dir/userdata.img" -ef "$HOUZZKIT_USERDATA_IMAGE" ]] ||
@@ -604,26 +633,30 @@ PY_MISC_SEED
   [[ "$(head -c 4 "$image")" == RKFW ]] || fail "Invalid Rockchip firmware header: $image"
   if [[ "$HOUZZKIT_OTA_LAYOUT" == directory ]]; then
     cmp -s "$HOUZZKIT_DIRECTORY_MISC_IMAGE" "$pack_dir/misc.img" || fail "BSP packed a different misc image"
-    python3 - "$image" "$HOUZZKIT_DIRECTORY_MISC_IMAGE" <<'PY_MISC_VERIFY'
+    python3 - "$image" "$HOUZZKIT_DIRECTORY_MISC_IMAGE" "$uboot_fit" <<'PY_BOOT_VERIFY'
 import mmap
 from pathlib import Path
 import struct
 import sys
 
-expected = Path(sys.argv[2]).read_bytes()
+expected = {b"misc": Path(sys.argv[2]).read_bytes(), b"uboot": Path(sys.argv[3]).read_bytes()}
 with Path(sys.argv[1]).open("rb") as source, mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as image:
     archive = image.find(b"RKAF", 0, min(len(image), 4 * 1024 * 1024))
     if archive < 0:
         raise SystemExit("Missing RKAF archive in the USB image")
-    matches = []
+    seen = set()
     for index in range(16):
         entry = archive + 140 + index * 112
-        if image[entry:entry + 32].split(b"\0", 1)[0] == b"misc":
-            offset, _, _, size = struct.unpack_from("<4I", image, entry + 96)
-            matches.append(image[archive + offset:archive + offset + size])
-    if matches != [expected]:
-        raise SystemExit("USB image misc does not match the verified normal-boot seed")
-PY_MISC_VERIFY
+        name = image[entry:entry + 32].split(b"\0", 1)[0]
+        if name not in expected:
+            continue
+        offset, _, _, size = struct.unpack_from("<4I", image, entry + 96)
+        if name in seen or image[archive + offset:archive + offset + size] != expected[name]:
+            raise SystemExit(f"USB image {name.decode()} differs from its verified input")
+        seen.add(name)
+    if seen != expected.keys():
+        raise SystemExit("USB image is missing verified boot inputs")
+PY_BOOT_VERIFY
   fi
   compressed="$RUNNER_TEMP/houzzkit-firmware.img.zst"
   zstd -T0 -6 "$image" -o "$compressed"

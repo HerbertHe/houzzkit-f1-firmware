@@ -1,0 +1,10 @@
+[Unit]
+Description=Mount the configured SSD after boot
+
+[Timer]
+OnBootSec=5s
+AccuracySec=1s
+Unit=htool-ssd.service
+
+[Install]
+WantedBy=timers.target

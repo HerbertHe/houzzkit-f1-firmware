@@ -12,6 +12,7 @@
   <script src="/serial.js" defer></script>
   <script src="/maintenance.js" defer></script>
   <script src="/removable.js" defer></script>
+  <script src="/ssd.js" defer></script>
   <script src="/firmware.js" defer></script>
 </head>
 <body class="workbench">
@@ -33,6 +34,7 @@
         <span class="nav-title">应用与数据</span>
         <a href="/network"><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#network"></use></svg>网络</a>
         <a href="/storage"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#database"></use></svg>数据与存储</a>
+        <a href="/storage/ssd"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#hard-drive"></use></svg>SSD 管理</a>
         <a href="/apps"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#container"></use></svg>容器状态</a>
         {{if .PanelInstalled}}
         <a class="external-menu external-link" href="/1panel" target="_blank" rel="noopener noreferrer" aria-label="在新标签打开 1Panel" title="在新标签打开">
@@ -301,6 +303,24 @@ devices:
           <h2><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#list-checks"></use></svg>维护任务</h2>
           <p id="storage-task-status" class="note" role="status"></p>
           <ul id="storage-tasks" aria-live="polite"></ul>
+        </article>
+      </section>
+      <section data-route="/storage/ssd" hidden>
+        <h1>SSD 管理</h1>
+        <article class="account">
+          <h2><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#hard-drive"></use></svg>NVMe SSD</h2>
+          <p id="ssd-status" class="note" role="status">正在检测 SSD…</p>
+          <div id="ssd-disks" class="removable-disks"></div>
+        </article>
+        <article class="account">
+          <h2><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#plug"></use></svg>数据盘配置</h2>
+          <p id="ssd-setup-status" class="note" role="status">正在检查可用操作…</p>
+          <div id="ssd-setup-controls"></div>
+          <p id="ssd-setup-feedback" class="note" role="status" hidden></p>
+        </article>
+        <article class="account">
+          <h2><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#container"></use></svg>容器数据位置</h2>
+          <dl id="ssd-runtime" class="hardware-rows ssd-runtime"></dl>
         </article>
       </section>
       <section data-route="/apps" hidden>

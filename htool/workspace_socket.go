@@ -39,7 +39,7 @@ func (h webHandler) workspaceSocket(w http.ResponseWriter, r *http.Request, host
 	}
 	topic := r.URL.Query().Get("topic")
 	switch topic {
-	case "hardware", "tasks", "containers", "network", "removable":
+	case "hardware", "tasks", "containers", "network", "removable", "ssd":
 	default:
 		writeResult(w, result{Code: 400, Error: "未知的工作台数据类型。"})
 		return
@@ -94,14 +94,27 @@ func (h webHandler) workspaceSocket(w http.ResponseWriter, r *http.Request, host
 		last = payload
 		return true
 	}
+	var storageEvents <-chan struct{}
+	if topic == "ssd" {
+		storageEvents = ssdDeviceEvents(ctx)
+	}
 	if !publish() {
 		return
 	}
+	lastSample := time.Now()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-storageEvents:
+			if time.Since(lastSample) >= 500*time.Millisecond {
+				lastSample = time.Now()
+				if !publish() {
+					return
+				}
+			}
 		case <-tick.C:
+			lastSample = time.Now()
 			if !publish() {
 				return
 			}
@@ -130,6 +143,9 @@ func workspaceSnapshot(ctx context.Context, topic, session string) (json.RawMess
 	}
 	if topic == "removable" {
 		path, message = "/api/v1/storage/removable", "可移动存储暂时无法读取。"
+	}
+	if topic == "ssd" {
+		path, message = ssdInventoryURL, "SSD 状态暂时无法读取。"
 	}
 	ctx, cancel := context.WithTimeout(ctx, 7*time.Second)
 	defer cancel()

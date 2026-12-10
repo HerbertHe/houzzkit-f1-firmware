@@ -25,6 +25,7 @@ type removableBlock struct {
 	Name      string           `json:"name"`
 	Type      string           `json:"type"`
 	Transport string           `json:"tran"`
+	PTType    string           `json:"pttype"`
 	FSType    string           `json:"fstype"`
 	Label     string           `json:"label"`
 	UUID      string           `json:"uuid"`

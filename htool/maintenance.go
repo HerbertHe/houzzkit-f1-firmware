@@ -48,6 +48,7 @@ type maintenance struct {
 	otaDownloadStarted time.Time
 	otaOperationPhase  string
 	otaDownloadFailure otarecovery.Progress
+	ssdWorking         bool
 }
 
 func newMaintenance(dir string) (*maintenance, error) {
@@ -147,6 +148,13 @@ func (m *maintenance) recover() error {
 	for i, job := range jobs {
 		switch job.State {
 		case "running", "transferring", "queued":
+			if job.Kind == "ssd-setup" {
+				job.State, job.Detail = "interrupted", "SSD 操作中断，请在 SSD 管理页核对状态后继续。"
+				if err := m.save(job); err != nil {
+					return err
+				}
+				continue
+			}
 			job.State, job.Detail = "interrupted", "设备或服务中断。已检查还原事务，请核对当前数据后再重新预览。"
 			if err := m.save(job); err != nil {
 				return err
@@ -246,6 +254,10 @@ func (m *maintenance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
+	case ssdSetupURL:
+		m.setupSSD(w, r)
+	case ssdInventoryURL:
+		m.serveSSDInventory(w, r)
 	case "/api/v1/storage/removable", "/api/v1/storage/removable/operate":
 		m.removable(w, r)
 	case "/api/v1/network", "/api/v1/network/scan", "/api/v1/network/configure":

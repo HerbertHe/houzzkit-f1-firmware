@@ -210,7 +210,7 @@ func journalEvents(ctx context.Context, filter logFilter) ([]maintenanceEvent, e
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	args := []string{"--no-pager", "--quiet", "--output=json", "--lines=401",
-		"-u", "htool-account.service", "-u", "htool-hardware.service", "-u", "htool-maintenance.service",
+		"-u", "htool-account.service", "-u", "htool-hardware.service", "-u", "htool-maintenance.service", "-u", "htool-ssd.service",
 		"-u", "bluetooth.service", "-u", "udisks2.service", "-u", "htool-wifi.service", "-u", "htool-wifi-failover.service", "-u", "htool-factory-reset.service", "-u", "htool-restore-recovery.service",
 		"-u", "ssh.service", "-u", "htool-userdata-identity.service", "-u", "systemd-growfs-root.service", "-u", "docker.service", "-u", "containerd.service", "-u", "1panel*.service"}
 	if !filter.Start.IsZero() {

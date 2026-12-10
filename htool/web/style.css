@@ -639,6 +639,14 @@ html:has(> .workbench) { overflow: hidden; }
 .removable-footer { padding: 8px 0 0 var(--media-indent); border-top: 1px solid var(--line); justify-content: space-between; }
 .removable-footer .note { margin: 0; font-size: 12px; }
 .removable-actions .container-state { white-space: nowrap; }
+#ssd-status:empty { display: none; }
+.ssd-setup-list .ssd-setup-device { display: grid; gap: 2px; padding-block: 5px; }
+.ssd-setup-list dd { overflow-wrap: anywhere; }
+#ssd-setup-controls .storage-footer { display: flex; flex-wrap: wrap; gap: 8px; }
+#ssd-disks .ssd-unallocated { --segment: var(--line); }
+#ssd-disks .hardware-rows > div, .ssd-runtime > div { grid-template-columns: minmax(0, 1fr) minmax(0, max-content); }
+#ssd-disks h3 { min-width: 0; overflow-wrap: anywhere; }
+#ssd-disks .hardware-rows dd, .ssd-runtime dd, .ssd-identity { overflow-wrap: anywhere; }
 #removable-status:empty, .removable-disks:empty { display: none; }
 @media (max-width: 820px) {
   .removable-disks { grid-template-columns: minmax(0, 1fr); gap: 12px; }

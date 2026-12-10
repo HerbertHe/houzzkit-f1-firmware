@@ -251,6 +251,12 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) == 2 && os.Args[1] == "mount-ssd" {
+		if err := mountConfiguredSSD(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "wifi-failover" {
 		runWiFiFailover()
 		return

@@ -58,6 +58,8 @@ systemctl --root="$rootfs" disable wpa_supplicant.service
 for unit in "$project"/systemd/*.{service,socket}; do
   install -D -m 0644 "$unit" "$rootfs/usr/lib/systemd/system/${unit##*/}"
 done
+install -D -m 0644 "$project/systemd/htool-ssd.timer" \
+  "$rootfs/usr/lib/systemd/system/htool-ssd.timer"
 install -D -m 0755 "$project/scripts/houzzkit-ethernet-tuning" \
   "$rootfs/usr/local/libexec/houzzkit-ethernet-tuning"
 # Retire the inherited unit that matches only the PCIe r8125 driver.
@@ -140,7 +142,7 @@ EOF
   done > "$rootfs/etc/ssh/sshd_config.d/00-houzzkit-host-keys.conf"
   systemctl --root="$rootfs" enable htool-userdata-identity.service
 fi
-systemctl --root="$rootfs" enable bluetooth.service avahi-daemon.service htool-account.socket htool-web.socket htool-redirect.socket htool-hardware.socket htool-maintenance.socket htool-maintenance.service htool-firmware-check.socket htool-factory-reset.service htool-restore-recovery.service htoold.service htool-hardware.service houzzkit-ethernet-tuning.service htool-wifi-failover.service
+systemctl --root="$rootfs" enable htool-ssd.timer bluetooth.service avahi-daemon.service htool-account.socket htool-web.socket htool-redirect.socket htool-hardware.socket htool-maintenance.socket htool-maintenance.service htool-firmware-check.socket htool-factory-reset.service htool-restore-recovery.service htoold.service htool-hardware.service houzzkit-ethernet-tuning.service htool-wifi-failover.service
 
 # Keep the startup diagnostics in the journal and on the physical console.
 install -d -m 0755 "$rootfs/etc/systemd/system.conf.d"

@@ -1,0 +1,10 @@
+[Unit]
+Description=Mount the configured Houzzkit NVMe data partition
+After=local-fs.target htool-factory-reset.service multi-user.target
+RequiresMountsFor=/userdata
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/htoold mount-ssd
+TimeoutStartSec=24s
+NoNewPrivileges=yes

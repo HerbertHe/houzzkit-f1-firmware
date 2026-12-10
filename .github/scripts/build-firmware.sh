@@ -260,9 +260,13 @@ sudo bash "$PWD/htool/install-rootfs.sh" "$rootfs_tree" \
   "$RUNNER_TEMP/htoold-arm64" "$RUNNER_TEMP/htoold-pam-arm64" fresh "$RUNNER_TEMP/htool-ota-arm64" "$storage_profile"
 
 # Verify runtime dependencies before sealing either rootfs.
-for executable in docker dockerd containerd findmnt lsblk getfacl ip ss python3 resolvectl udisksctl bluetoothctl zstd tar df du; do
+for executable in docker dockerd containerd findmnt lsblk getfacl ip ss python3 resolvectl udisksctl udevadm mount bluetoothctl zstd tar df du; do
   [[ -x "$rootfs_tree/usr/bin/$executable" ]] ||
     fail "Missing executable in $flavor rootfs: /usr/bin/$executable"
+done
+for executable in sfdisk wipefs blkid mkfs.ext4 e2fsck; do
+  [[ -x "$rootfs_tree/usr/sbin/$executable" ]] ||
+    fail "Missing SSD executable in $flavor rootfs: /usr/sbin/$executable"
 done
 # Install the containerd storage selection.
 sudo install -D -m 0755 "$PWD/.github/scripts/houzzkit-containerd" \

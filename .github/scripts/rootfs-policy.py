@@ -36,6 +36,7 @@ REQUIRED_UNIT_LINKS = {
     "htool-account.socket.requires/htool-factory-reset.service": "htool-factory-reset.service",
     "docker.service.requires/htool-factory-reset.service": "htool-factory-reset.service",
     "containerd.service.requires/htool-factory-reset.service": "htool-factory-reset.service",
+    "timers.target.wants/htool-ssd.timer": "htool-ssd.timer",
     "multi-user.target.wants/htool-restore-recovery.service": "htool-restore-recovery.service",
     "docker.service.requires/htool-restore-recovery.service": "htool-restore-recovery.service",
 }
@@ -43,6 +44,13 @@ TTY_RULES = ("51-tty.rules", "51-ttyusb.rules")
 POSIX_ACLS = ("system.posix_acl_access", "system.posix_acl_default")
 ACL_PARENTS = ("/", "/etc", "/var", "/var/lib")
 UNITS = {
+    "/usr/lib/systemd/system/htool-ssd.timer": (
+        "OnBootSec=5s", "Unit=htool-ssd.service", "WantedBy=timers.target",
+    ),
+    "/usr/lib/systemd/system/htool-ssd.service": (
+        "After=local-fs.target htool-factory-reset.service multi-user.target",
+        "ExecStart=/usr/local/bin/htoold mount-ssd", "TimeoutStartSec=24s",
+    ),
     "/usr/lib/systemd/system/htool-ota-prune.timer": ("OnUnitActiveSec=1h",),
     "/usr/lib/systemd/system/htool-ota-prune.service": (
         "ConditionPathExists=/etc/houzzkit-ota/device.json", "ExecStart=/usr/local/bin/htool-ota prune-device",
@@ -271,7 +279,40 @@ def verify_attribute(target, image, path, details, attribute):
     return present
 
 
+def verify_optional_ssd_startup(root):
+    critical = (
+        "local-fs.target", "multi-user.target", "ssh.service", "ssh.socket",
+        "htoold.service", "htool-web.socket", "htool-maintenance.service",
+        "htool-account.service", "htool-account.socket", "htool-userdata-identity.service",
+        "htool-factory-reset.service", "systemd-networkd.service",
+        "docker.service", "docker.socket", "containerd.service",
+    )
+    optional = {"htool-ssd.service", "mnt-ssd.mount", "mnt-ssd.automount"}
+    for directory in (root / "etc/systemd/system", root / "usr/lib/systemd/system"):
+        for name in optional:
+            if any(directory.glob(f"*.wants/{name}")) or any(directory.glob(f"*.requires/{name}")):
+                raise ValueError(f"{name}: optional SSD mount must not be enabled in a boot target")
+        for name in critical:
+            units = [directory / name, *(directory / f"{name}.d").glob("*.conf")]
+            for unit in units:
+                if unit.is_symlink() or not unit.is_file():
+                    continue
+                for line in unit.read_text().splitlines():
+                    key, _, value = line.partition("=")
+                    if key.strip() in {"After", "Requires", "Wants", "Requisite", "BindsTo", "RequiresMountsFor"}:
+                        if any(item in optional or item == "/mnt/ssd" or item.startswith("/mnt/ssd/")
+                               for item in value.split()):
+                            raise ValueError(f"{unit.relative_to(root)}: startup depends on optional SSD storage")
+
+
+def verify_optional_storage_fstab(entries):
+    for source, target, *_ in entries:
+        if target == "/mnt/ssd" or target.startswith("/mnt/ssd/") or source.startswith("/dev/nvme"):
+            raise ValueError(f"/etc/fstab: unexpected SSD mount {source} at {target}")
+
+
 def verify(root, flavor, image):
+    verify_optional_ssd_startup(root)
     resolver = root / "etc/resolv.conf"
     if not resolver.is_symlink() or os.readlink(resolver) != RESOLVER:
         raise ValueError(f"/etc/resolv.conf: expected the resolved stub link to {RESOLVER}")
@@ -304,13 +345,14 @@ def verify(root, flavor, image):
         raise ValueError("missing board Bluetooth kernel module")
     for module in board_modules:
         image_metadata(image, "/" + str(module.relative_to(root)))
+    packed_fstab = subprocess.run(
+        ["debugfs", "-R", f"cat {IMAGE_PREFIX}/etc/fstab", str(image)],
+        check=True, capture_output=True, text=True,
+    ).stdout
+    entries = [line.split() for line in packed_fstab.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    verify_optional_storage_fstab(entries)
     fixed_layout = root / "usr/lib/systemd/system/docker.service.d/20-houzzkit-userdata.conf"
     if fixed_layout.is_file() and not IMAGE_PREFIX:
-        packed_fstab = subprocess.run(
-            ["debugfs", "-R", f"cat {IMAGE_PREFIX}/etc/fstab", str(image)],
-            check=True, capture_output=True, text=True,
-        ).stdout
-        entries = [line.split() for line in packed_fstab.splitlines() if line.strip() and not line.lstrip().startswith("#")]
         for mountpoint in ("/", "/userdata"):
             matches = [entry for entry in entries if len(entry) >= 4 and entry[1] == mountpoint]
             if len(matches) != 1 or matches[0][2] != "ext4" or "x-systemd.growfs" not in matches[0][3].split(","):

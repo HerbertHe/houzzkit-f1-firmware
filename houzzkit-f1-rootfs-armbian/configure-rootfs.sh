@@ -7,7 +7,7 @@ version=$3
 root_partuuid=$4
 ubuntu_udev_rules=$(dirname "$(realpath "$0")")/../houzzkit-f1-rootfs-ubuntu/ubuntu-rootfs/etc/udev/rules.d
 readelf -h "$rootfs/usr/lib/systemd/systemd" | grep 'AArch64' >/dev/null
-for package in acl avahi-daemon bluez docker.io docker-compose-v2 iproute2 ntfs-3g openssh-server python3 systemd-resolved udisks2 wpasupplicant; do
+for package in acl avahi-daemon bluez docker.io docker-compose-v2 e2fsprogs fdisk iproute2 ntfs-3g openssh-server python3 systemd-resolved udisks2 wpasupplicant; do
   [[ "$(dpkg-query --admindir="$rootfs/var/lib/dpkg" -W -f='${Status}' "$package")" == 'install ok installed' ]]
 done
 

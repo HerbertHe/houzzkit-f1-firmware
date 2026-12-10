@@ -1078,12 +1078,15 @@ static int watchdog_cdev_register(struct watchdog_device *wdd)
 	if (watchdog_hw_running(wdd)) {
 		__module_get(wdd->ops->owner);
 		get_device(&wd_data->dev);
-		if (handle_boot_enabled)
+		if (handle_boot_enabled) {
+			pr_info("watchdog%d inherited running counter: timeout=%us, userspace open deadline=%us (0=infinite)\n",
+				wdd->id, wdd->timeout, open_timeout);
 			hrtimer_start(&wd_data->timer, 0,
 				      HRTIMER_MODE_REL_HARD);
-		else
+		} else {
 			pr_info("watchdog%d running and kernel based pre-userspace handler disabled\n",
 				wdd->id);
+		}
 	}
 
 	return 0;

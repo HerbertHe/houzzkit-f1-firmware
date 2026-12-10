@@ -4,6 +4,7 @@
 #include <malloc.h>
 #include <mmc.h>
 #include <asm/unaligned.h>
+#include <asm/io.h>
 #include <asm/arch/boot_mode.h>
 #include <u-boot/crc.h>
 #include <dm.h>
@@ -17,7 +18,23 @@
 #define F1_OTA_TRIAL_USED	5
 #define F1_OTA_RESTORED		7
 
+/* RK3568 TRM Part 1, CRU_GLB_RST_ST. Read without clearing the flags. */
+#define F1_CRU_GLB_RST_ST	0xfdd200e0
+#define F1_RST_WATCHDOG		(BIT(4) | BIT(5))
+#define F1_RST_THERMAL		(BIT(2) | BIT(3))
+#define F1_RST_GLOBAL		(BIT(0) | BIT(1))
+
 static u64 f1_ota_sequence;
+
+void houzzkit_ota_log_reset_status(void)
+{
+	u32 status = readl((void *)F1_CRU_GLB_RST_ST);
+
+	printf("F1 reset: CRU_GLB_RST_ST=0x%08x watchdog=%u thermal=%u global=%u\n",
+	       status, (unsigned int)!!(status & F1_RST_WATCHDOG),
+	       (unsigned int)!!(status & F1_RST_THERMAL),
+	       (unsigned int)!!(status & F1_RST_GLOBAL));
+}
 
 void houzzkit_ota_bootcmd(bool recovery)
 {
@@ -97,6 +114,7 @@ static int f1_ota_select(struct blk_desc *desc, struct mmc *mmc,
 	u32 older, newer, phase;
 	lbaint_t destination;
 	int selected = BOOT_MODE_RECOVERY;
+	int watchdog_err;
 	const char *reason = "allocate boot control buffers";
 	int slot;
 
@@ -156,15 +174,19 @@ static int f1_ota_select(struct blk_desc *desc, struct mmc *mmc,
 	    memcmp(current, verify, F1_OTA_BLKSZ))
 		goto out;
 	reason = "arm trial watchdog";
-	if (f1_trial_watchdog(true))
+	watchdog_err = f1_trial_watchdog(true);
+	if (watchdog_err) {
+		printf("F1 boot: could not arm trial watchdog: %d\n", watchdog_err);
 		goto out;
+	}
 	f1_ota_sequence = get_unaligned_le64(current + 32);
 	selected = BOOT_MODE_NORMAL;
 out:
 	if (selected == BOOT_MODE_RECOVERY) {
 		printf("F1 boot: Recovery selected at stage: %s\n", reason);
-		if (f1_trial_watchdog(false))
-			puts("F1 boot: could not stop trial watchdog\n");
+		watchdog_err = f1_trial_watchdog(false);
+		if (watchdog_err)
+			printf("F1 boot: could not stop trial watchdog: %d\n", watchdog_err);
 	}
 	free(verify);
 	free(records[1]);

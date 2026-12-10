@@ -23,8 +23,6 @@ func requestInstall(string) error {
 }
 func runtimeAllowed() error { return errors.New("OTA runtime guard requires Linux") }
 
-func recoveryUSBLoader() error { return errors.New("Rockchip USB Loader requires Linux") }
-
-func recoveryInit() error { return errors.New("OTA Recovery requires Linux") }
+func runRecoveryPID1() { panic("OTA Recovery requires Linux") }
 
 func trialDeadline() error { return errors.New("OTA trial deadline requires Linux") }

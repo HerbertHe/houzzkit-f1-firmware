@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"time"
 
 	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/fwcheck"
 	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/otabundle"
@@ -411,15 +410,8 @@ func run(args []string) error {
 
 func main() {
 	if os.Args[0] == "/init" {
-		if err := recoveryInit(); err != nil {
-			fmt.Fprintln(os.Stderr, "Houzzkit Recovery:", err)
-			if err := recoveryUSBLoader(); err != nil {
-				fmt.Fprintln(os.Stderr, "Houzzkit Recovery:", err)
-			}
-		}
-		for {
-			time.Sleep(time.Hour)
-		}
+		runRecoveryPID1()
+		return
 	}
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)

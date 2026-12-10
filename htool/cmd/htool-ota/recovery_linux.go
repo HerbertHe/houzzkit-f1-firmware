@@ -468,6 +468,28 @@ func confirmCanceledWrite(control *os.File, ready otarecovery.BootRecord) error 
 	return otarecovery.CommitBootControl(control, ready, old)
 }
 
+func runRecoveryPID1() {
+	err := recoveryInit()
+	if !errors.Is(err, errNoRecoveryTask) {
+		fmt.Fprintf(os.Stderr, "F1 Recovery: init returned (%v)\n", err)
+	}
+	for attempt := 1; attempt <= 2; attempt++ {
+		if err := recoveryUSBLoader(); err != nil {
+			fmt.Fprintf(os.Stderr, "F1 Recovery: USB Loader request %d/2 failed: %v\n", attempt, err)
+		} else {
+			fmt.Fprintf(os.Stderr, "F1 Recovery: USB Loader request %d/2 returned without reboot\n", attempt)
+		}
+	}
+	fmt.Fprintln(os.Stderr, "F1 Recovery: USB Loader unavailable, halting. Power-cycle into Maskrom for USB recovery.")
+	if err := syscall.Reboot(syscall.LINUX_REBOOT_CMD_HALT); err != nil {
+		fmt.Fprintf(os.Stderr, "F1 Recovery: halt failed: %v. Power-cycle into Maskrom.\n", err)
+	}
+	// Keep PID 1 alive if the platform returns from halt. Exiting it panics.
+	for {
+		time.Sleep(time.Hour)
+	}
+}
+
 func recoveryInit() error {
 	fmt.Fprintln(os.Stderr, "F1 initramfs: starting, mounting proc/sys/dev")
 	for _, m := range []struct{ source, target, kind string }{
@@ -543,7 +565,7 @@ func recoveryInit() error {
 		return syscall.Reboot(syscall.LINUX_REBOOT_CMD_RESTART)
 	case errors.Is(err, errNoRecoveryTask):
 		fmt.Fprintln(os.Stderr, "Houzzkit Recovery: no OTA task")
-		return recoveryUSBLoader()
+		return err
 	default:
 		return err
 	}

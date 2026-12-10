@@ -15,6 +15,7 @@
 
 通过 CON1 的 UART2_M0 采集冷启动日志。板端 6 脚接地，8 脚接 3.3 V USB 转 TTL 适配器的 RX，VCC 留空。串口设为 1500000、8N1、无流控，上电前开始记录，重启循环时至少记录两个周期。
 
+- `F1 reset:` 输出 RK3568 CRU 的复位状态快照及其看门狗、温度和全局复位标志。值为零表示没有读到这些标志，不能据此确认掉电。固件只读取寄存器。 [RK3568 TRM](https://opensource.rock-chips.com/images/2/26/Rockchip_RK3568_TRM_Part1_V1.3-20220930P.PDF#page=47)
 - `F1 boot:` 在 U-Boot 中记录 OTA 控制状态、引导分区或 Recovery 选择。`sysboot returned` 表示启动命令已返回，结合它之前的加载错误检查内核、DTB 或 initramfs。
 - `F1 initramfs:` 标记进入初始系统、eMMC 分区识别、启动控制核对和交接 systemd 的阶段。失败输出标识对应的操作；`F1 Recovery:` 标识独立救援路径。
 - systemd 在控制台显示单元启动状态。网络、SSH、共享身份、工作台、硬件报告、BlueZ 和 OTA 确认服务的诊断也保留在 journal 中。进入系统后可用 `journalctl -b -u htool-hardware.service -u htool-bluetooth-data.service -u bluetooth.service` 查阅。
@@ -25,7 +26,9 @@
 
 Force1 的设备树根据原厂 GPIO18 对应的 GPIO0_C2 注册 LED，默认熄灭。硬件服务每 2 秒探测本机工作台的 HTTPS 根路径，每次最多等待 1 秒。只有工作台返回预期的首启或登录跳转才视为就绪。HTTPS 监听、握手或账户服务持续异常时，灯在最后一次成功约 6 秒后熄灭，恢复就绪后重新点亮。LED 节点尚未出现时，硬件服务继续运行并重试。
 
-硬件看门狗由 systemd 的 `RuntimeWatchdogSec=20s` 独立驱动。工作台就绪探测和硬件看门狗独立运行。 [原厂实现依据](../reference/vendor-firmware.md#服务故障可见性)
+Linux 正常运行时由 systemd 按 `RuntimeWatchdogSec=20s` 管理硬件看门狗。工作台就绪探测只影响状态灯。OTA 试启动的 U-Boot 日志记录请求超时、硬件计数档位折算时间和时钟频率。Linux 识别到已启动的计数器时打印 `inherited running counter`，代喂至用户态首次打开设备，交接窗口为 120 秒；逾期后通过硬件复位。4 分钟 OTA 软件期限在 systemd 可运行定时器时单独生效。
+
+系统可登录时，可用 `journalctl -b _PID=1 -g watchdog` 核对 systemd 的接管日志，读取 `/sys/class/watchdog/watchdog*/state` 和 `timeout` 查看状态。仅查看这些信息时无需打开 `/dev/watchdog`，以免影响接管测试。 [原厂实现依据](../reference/vendor-firmware.md#服务故障可见性)
 
 ## 板载双网口调优
 

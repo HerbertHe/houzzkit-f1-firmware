@@ -8,6 +8,8 @@
 #include <asm/utils.h>
 #include <clk.h>
 #include <dm.h>
+#include <linux/err.h>
+#include <linux/math64.h>
 #include <reset.h>
 #include <wdt.h>
 
@@ -16,6 +18,7 @@
 #define WDT_CRR			0x0C
 #define WDT_EN_MASK		0x01
 #define WDT_MODE_MASK		0x02
+#define WDT_TOP_MASK		0x0f
 #define WDT_CRR_RESTART_VAL	0x76
 
 DECLARE_GLOBAL_DATA_PTR;
@@ -45,7 +48,7 @@ static int rockchip_wdt_settimeout(u64 timeout,
 
 	writel((i | (i << 4)), priv->base + WDT_TORR);
 
-	return 0;
+	return (readl(priv->base + WDT_TORR) & WDT_TOP_MASK) == i ? i : -EIO;
 }
 
 static void rockchip_wdt_enable(struct rockchip_wdt_priv *priv)
@@ -84,15 +87,29 @@ static int rockchip_wdt_start(struct udevice *dev, u64 timeout, ulong flags)
 {
 	struct rockchip_wdt_priv *priv = dev_get_priv(dev);
 
-	printf("Rockchip watchdog timeout: %lld sec\n", timeout / 1000);
+	u64 effective_ms;
+	int top, ret;
 
-	if (priv->rst.dev)
-		reset_deassert(&priv->rst);
+	if (priv->rst.dev) {
+		ret = reset_deassert(&priv->rst);
+		if (ret)
+			return ret;
+	}
 
 	rockchip_wdt_reset(dev);
-	rockchip_wdt_settimeout(timeout, priv);
+	top = rockchip_wdt_settimeout(timeout, priv);
+	if (top < 0)
+		return top;
 	rockchip_wdt_enable(priv);
+	if ((readl(priv->base + WDT_CR) & (WDT_EN_MASK | WDT_MODE_MASK)) !=
+	    WDT_EN_MASK)
+		return -EIO;
+
 	rockchip_wdt_reset(dev);
+	effective_ms = div_u64((1ULL << (16 + top)) * 1000, priv->rate);
+	printf("Rockchip watchdog armed: requested=%llu ms, counter=%llu ms, clock=%lu Hz\n",
+	       (unsigned long long)timeout, (unsigned long long)effective_ms,
+	       priv->rate);
 
 	return 0;
 }
@@ -100,13 +117,23 @@ static int rockchip_wdt_start(struct udevice *dev, u64 timeout, ulong flags)
 static int rockchip_wdt_stop(struct udevice *dev)
 {
 	struct rockchip_wdt_priv *priv = dev_get_priv(dev);
+	int ret;
 
-	if (priv->rst.dev) {
-		reset_assert(&priv->rst);
-		reset_deassert(&priv->rst);
-	}
+	if (!rockchip_wdt_is_enabled(priv))
+		return 0;
+	if (!priv->rst.dev)
+		return -EOPNOTSUPP;
 
-	printf("Rockchip watchdog stop\n");
+	ret = reset_assert(&priv->rst);
+	if (ret)
+		return ret;
+	ret = reset_deassert(&priv->rst);
+	if (ret)
+		return ret;
+	if (rockchip_wdt_is_enabled(priv))
+		return -EIO;
+
+	puts("Rockchip watchdog stopped\n");
 
 	return 0;
 }
@@ -145,7 +172,7 @@ static int rockchip_wdt_probe(struct udevice *dev)
 
 	/* Need clk framework support */
 	priv->rate = clk_get_rate(&priv->clk);
-	if (priv->rate < 0)
+	if (!priv->rate || IS_ERR_VALUE(priv->rate))
 		return -EINVAL;
 
 	return 0;

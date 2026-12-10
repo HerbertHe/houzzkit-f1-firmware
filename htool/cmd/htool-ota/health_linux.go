@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/fwcheck"
@@ -409,11 +410,8 @@ func confirmDevice() error {
 			task.Result = "trial-failed"
 		}
 		task.Completed = true
-		if err := writeDeviceJSON(otaTask, task); err != nil {
-			return err
-		}
 		next := otarecovery.BootRecord{Generation: current.Generation + 1, Phase: otarecovery.BootConfirmed, ConfirmedSequence: sequence}
-		if err := otarecovery.CommitBootControl(control, current, next); err != nil {
+		if err := commitOTAConfirmation(control, current, next, task); err != nil {
 			return err
 		}
 		current = next
@@ -562,6 +560,46 @@ func cleanCompletedTask(installed fwcheck.Metadata, current otarecovery.BootReco
 	return nil
 }
 
+// This boot-local lock arbitrates confirmation and the deadline independently
+// of the maintenance lock. Its single byte records a queued reboot decision.
+func lockOTABootDecision() (*os.File, error) {
+	f, err := os.OpenFile("/run/houzzkit-ota-boot-decision", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("OTA boot decision lock: %w", err)
+	}
+	return f, nil
+}
+
+func commitOTAConfirmation(control *os.File, current, next otarecovery.BootRecord, task deviceTask) error {
+	decision, err := lockOTABootDecision()
+	if err != nil {
+		return err
+	}
+	defer decision.Close()
+	info, err := decision.Stat()
+	if err != nil {
+		return err
+	}
+	if info.Size() != 0 {
+		return errors.New("OTA deadline already requested reboot for this boot")
+	}
+	actual, err := otarecovery.ReadBootControl(control)
+	if err != nil {
+		return err
+	}
+	if actual != current {
+		return errors.New("OTA boot control changed during health checks")
+	}
+	if err := writeDeviceJSON(otaTask, task); err != nil {
+		return err
+	}
+	return otarecovery.CommitBootControl(control, current, next)
+}
+
 func trialDeadline() error {
 	// Rollback must still work if normal maintenance is unavailable. This
 	// path only reads the control partition. U-Boot decides the next boot.
@@ -584,10 +622,33 @@ func trialDeadline() error {
 	if err != nil {
 		return err
 	}
+	defer control.Close()
+	decision, err := lockOTABootDecision()
+	if err != nil {
+		return err
+	}
+	defer decision.Close()
 	record, err := otarecovery.ReadBootControl(control)
-	_ = control.Close()
-	if err != nil || record.Phase == otarecovery.BootTrialUsed {
-		return exec.CommandContext(ctx, "/usr/bin/systemctl", "--no-block", "reboot").Run()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "F1 OTA deadline: cannot read boot control, requesting Recovery reboot: %v\n", err)
+	} else if record.Phase == otarecovery.BootTrialUsed {
+		fmt.Fprintf(os.Stderr, "F1 OTA deadline: deployment=%d is still unconfirmed, requesting rollback reboot\n", record.TrialSequence)
+	} else {
+		return nil
+	}
+	if _, err := decision.WriteAt([]byte{1}, 0); err != nil {
+		return fmt.Errorf("record OTA reboot decision: %w", err)
+	}
+	// Use a fresh budget even if storage discovery consumed the read budget.
+	rebootCtx, cancelReboot := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancelReboot()
+	if err := exec.CommandContext(rebootCtx, "/usr/bin/systemctl", "--no-block", "reboot").Run(); err != nil {
+		// A timeout may mean the request was accepted before the command died.
+		// Keep the decision in that case, and let the deadline service retry.
+		if rebootCtx.Err() == nil {
+			err = errors.Join(err, decision.Truncate(0))
+		}
+		return err
 	}
 	return nil
 }

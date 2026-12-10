@@ -517,8 +517,15 @@ static void compatible_with_rk356x_bootup(void)
 }
 #endif
 
+#ifdef CONFIG_HOUZZKIT_F1_OTA_BOOT
+void houzzkit_ota_log_reset_status(void);
+#endif
+
 int board_late_init(void)
 {
+#ifdef CONFIG_HOUZZKIT_F1_OTA_BOOT
+	houzzkit_ota_log_reset_status();
+#endif
 #ifdef CONFIG_ROCKCHIP_SET_ETHADDR
 	rockchip_set_ethaddr();
 #endif

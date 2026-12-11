@@ -980,6 +980,10 @@ static int rockchip_pd_power(struct rockchip_pm_domain *pd, bool power_on)
 	struct rockchip_pmu *pmu = pd->pmu;
 	int ret = 0;
 	struct generic_pm_domain *genpd = &pd->genpd;
+	bool npu_supply = !strcmp(genpd->name, "npu") &&
+			  of_device_is_compatible(pmu->dev->of_node,
+						  "rockchip,rk3568-power-controller") &&
+			  of_property_read_bool(pmu->dev->of_node, "npu-supply");
 
 	if (pm_domain_always_on && !power_on)
 		return 0;
@@ -997,21 +1001,33 @@ static int rockchip_pd_power(struct rockchip_pm_domain *pd, bool power_on)
 			pd->supply = devm_regulator_get_optional(pd->pmu->dev,
 								 genpd->name);
 
+		/* The board's NPU rail must be ready before releasing bus idle. */
+		if (power_on && npu_supply && IS_ERR(pd->supply)) {
+			ret = dev_err_probe(pmu->dev, PTR_ERR(pd->supply),
+					    "failed to get vdd_npu\n");
+			goto unlock;
+		}
+
 		if (power_on && !IS_ERR(pd->supply)) {
 			ret = regulator_enable(pd->supply);
 			if (ret < 0) {
 				dev_err(pd->pmu->dev, "failed to set vdd supply enable '%s',\n",
 					genpd->name);
-				rockchip_pmu_unlock(pd);
-				return ret;
+				goto unlock;
 			}
+
+			if (npu_supply)
+				dev_info(pmu->dev, "vdd_npu enabled=%d voltage=%d uV before de-idle\n",
+					 regulator_is_enabled(pd->supply),
+					 regulator_get_voltage(pd->supply));
 		}
 
 		ret = clk_bulk_enable(pd->num_clks, pd->clks);
 		if (ret < 0) {
 			dev_err(pmu->dev, "failed to enable clocks\n");
-			rockchip_pmu_unlock(pd);
-			return ret;
+			if (power_on && npu_supply)
+				regulator_disable(pd->supply);
+			goto unlock;
 		}
 		rockchip_pmu_ungate_clk(pd, true);
 
@@ -1062,6 +1078,7 @@ out:
 			ret = regulator_disable(pd->supply);
 	}
 
+unlock:
 	rockchip_pmu_unlock(pd);
 	return ret;
 }

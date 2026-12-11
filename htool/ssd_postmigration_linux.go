@@ -19,8 +19,11 @@ func previewSSDOperation(ctx context.Context, state ssdMigration, action string)
 	}
 	plan := ssdMigrationPreview{Binding: state.Binding + ":" + state.ID,
 		Paths: map[string]string{"docker": ssdStorePath("docker"), "containerd": ssdStorePath("containerd")}}
-	if state.State != "active" || state.Recovery || action != "return" && action != "cleanup" {
+	if state.State != "active" || action != "return" && action != "cleanup" {
 		return plan, errors.New("请先恢复 SSD 上的容器服务")
+	}
+	if action == "cleanup" && state.Recovery {
+		return plan, errors.New("仍有容器等待恢复，请保留 eMMC 旧副本")
 	}
 	if err := ssdRuntimeAllowed(); err != nil {
 		return plan, err
@@ -74,11 +77,7 @@ func checkSSDReturnSpace(ctx context.Context, state ssdMigration) (bytes, availa
 	var inodes uint64
 	for _, name := range ssdStoreNames {
 		path := ssdHostPath(state.source(name))
-		size, err := ssdTreeSize(ctx, path)
-		if err != nil {
-			return 0, 0, err
-		}
-		count, err := ssdTreeUsage(ctx, path, "--inodes")
+		size, count, err := ssdStoreUsage(ctx, path)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -90,7 +89,7 @@ func checkSSDReturnSpace(ctx context.Context, state ssdMigration) (bytes, availa
 		return 0, 0, err
 	}
 	available = uint64(space.Bavail) * uint64(space.Bsize)
-	if !ssdReturnFits(bytes, inodes, available, space.Ffree) {
+	if !ssdCopyFits(bytes, inodes, available, space.Ffree) {
 		return bytes, available, fmt.Errorf("eMMC 可用空间或 inode 不足。待复制 %d 字节、%d 个条目，可用 %d 字节、%d 个 inode，另需预留 64 MiB 和 128 个 inode",
 			bytes, inodes, available, space.Ffree)
 	}
@@ -104,7 +103,7 @@ func holdSSDReturnReserve() error {
 	if err != nil {
 		return err
 	}
-	err = syscall.Fallocate(int(file.Fd()), 0, 0, ssdReturnReserve)
+	err = syscall.Fallocate(int(file.Fd()), 0, 0, ssdCopyReserve)
 	if err == nil {
 		err = file.Sync()
 	}
@@ -420,8 +419,11 @@ func startReturnedDocker(ctx context.Context) error {
 
 func (m *maintenance) runSSDPostMigration(w http.ResponseWriter, state ssdMigration, plan ssdMigrationPreview, action string, unlock func()) {
 	if action == "return" {
-		state.State, state.Recovery, state.OldCopyCleared = "returning", true, false
-		state.Running, state.Panels = plan.Running, plan.Panels
+		if err := state.beginReturn(plan.Running, plan.Panels); err != nil {
+			unlock()
+			maintenanceError(w, err)
+			return
+		}
 		if err := saveSSDMigration(state); err != nil {
 			unlock()
 			maintenanceError(w, err)

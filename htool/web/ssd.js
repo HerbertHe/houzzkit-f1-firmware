@@ -138,8 +138,8 @@
     if (["unmounted", "missing", "pending"].includes(setup.status)) {
       const footer = element("footer", "", "storage-footer");
       if (setup.status !== "pending") footer.append(setupButton("retry"));
-      footer.append(setupButton("forget"));
-      controls.append(footer);
+      if (setup.can_forget) footer.append(setupButton("forget"));
+      if (footer.childElementCount) controls.append(footer);
     }
   }
 
@@ -212,8 +212,8 @@
     };
     migrationStatus.textContent = [messages[state.state], state.detail, state.storage].filter(Boolean).join(" ");
     const canMove = state.ready && !state.resume && ["", "interrupted", "returned"].includes(state.state);
-    const canReturn = state.ready && !state.resume && state.state === "active";
-    const available = {start: canMove, return: canReturn, cleanup: canReturn && !state.old_copy_cleared};
+    const canReturn = state.ready && state.state === "active";
+    const available = {start: canMove, return: canReturn, cleanup: canReturn && !state.resume && !state.old_copy_cleared};
     if (!available[preview?.action]) {
       migrationPlan.hidden = true;
       preview = null;

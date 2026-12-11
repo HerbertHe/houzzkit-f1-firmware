@@ -28,4 +28,4 @@
 
 通过普通用户 SSH 登录，执行 `su -` 输入管理员密码后安装系统软件。镜像默认使用清华 TUNA 软件源。Docker 和 containerd 的默认数据位于 eMMC 的 `/userdata`。
 
-1Panel 可由管理员按需安装。应用配置应放在明确的持久卷或宿主目录里，备份时检查这些目录是否被覆盖。NVMe 的初始化和 Docker 数据迁移仍在[后续计划](../roadmap/ssd.md)。
+1Panel 可由管理员按需安装。应用配置应放在明确的持久卷或宿主目录里，备份时检查这些目录是否被覆盖。工作台的「SSD 管理」支持初始化 NVMe 空盘、复用 ext4 分区、迁移和迁回 Docker 数据，以及清理 eMMC 旧副本。 [操作指南](../maintenance/storage.md#配置-ssd-数据盘)

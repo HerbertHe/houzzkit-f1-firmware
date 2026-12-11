@@ -55,8 +55,7 @@ func checkSSDStores(ctx context.Context, state ssdMigration, mounts []ssdMount) 
 		return err
 	}
 	sequence, err := ssdDeviceSequence(source.DevNumber)
-	if err != nil || sequence == 0 || session.MountID != source.ID.String() ||
-		session.Device != source.DevNumber || session.DiskSeq != sequence {
+	if err != nil || !session.matches(source, sequence) {
 		return errors.New("SSD 容器挂载尚未核对或设备已经变化")
 	}
 	for _, name := range ssdStoreNames {
@@ -96,21 +95,6 @@ func ssdRuntimeAllowed() error {
 	return nil
 }
 
-const ssdMountSessionPath = "/run/htool-ssd-mount.json"
-
-func readSSDMountSession() (ssdMountSession, error) {
-	var session ssdMountSession
-	raw, err := os.ReadFile(ssdMountSessionPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return session, nil
-	}
-	if err != nil {
-		return session, err
-	}
-	err = json.Unmarshal(raw, &session)
-	return session, err
-}
-
 func ssdDeviceSequence(device string) (uint64, error) {
 	disk := filepath.Join("/sys/dev/block", device)
 	path, err := filepath.EvalSymlinks(disk)
@@ -148,24 +132,18 @@ func watchSSDRuntime() error {
 	if err != nil {
 		return err
 	}
-	attached := 0
-	var readOnly bool
-	for _, name := range ssdStoreNames {
-		mount, err := uniqueSSDMount(mounts, ssdStorePath(name))
-		if err != nil {
-			return err
-		}
-		if ssdStoreMountMatches(state, source, mount, name) {
-			attached++
-		} else if source.DevNumber != "" && mount.DevNumber == source.DevNumber &&
-			mount.FSType == "ext4" && mount.FSRoot == state.expectedRoot(name) {
-			readOnly = true
-		}
+	present, ready, err := ssdRuntimeMountStatus(state, source, mounts)
+	if err != nil {
+		// Ambiguous store mounts are not safe to leave open.
+		return errors.Join(err, stopLostSSDRuntime(ctx))
 	}
-	if source.Target != "" {
+	if source.Target != "" || present != 0 {
 		session, err := readSSDMountSession()
 		if err != nil {
-			return err
+			return errors.Join(err, stopLostSSDRuntime(ctx))
+		}
+		if source.Target == "" {
+			return releaseLostSSD(ctx, state, mounts, session.Device, "")
 		}
 		sequence, err := ssdDeviceSequence(source.DevNumber)
 		if errors.Is(err, os.ErrNotExist) {
@@ -173,14 +151,25 @@ func watchSSDRuntime() error {
 		}
 		switch {
 		case err != nil:
-			return err
+			return errors.Join(err, stopLostSSDRuntime(ctx))
 		case ssdMountReplaced(session, source, sequence) && source.FSType == "ext4" && source.FSRoot == "/":
-			return releaseLostSSD(ctx, state, mounts, source)
-		case sequence == 0 || readOnly || !ssdMountWritable(source):
+			return releaseLostSSD(ctx, state, mounts, source.DevNumber, source.Target)
+		case sequence == 0 || source.FSType != "ext4" || source.FSRoot != "/" ||
+			!ssdMountWritable(source) || present != ready:
 			return stopLostSSDRuntime(ctx)
-		case attached == len(ssdStoreNames):
+		case ready == len(ssdStoreNames):
+			if !session.matches(source, sequence) {
+				return stopLostSSDRuntime(ctx)
+			}
 			return nil
 		}
+	}
+	stopped, err := ssdEnginesStopped(ctx)
+	if err != nil {
+		return err
+	}
+	if !stopped {
+		return stopLostSSDRuntime(ctx)
 	}
 	// Confirm the bound SSD has appeared before queueing the mount job.
 	// The mount job repeats the identity and on-disk checks under its own lock.
@@ -200,12 +189,39 @@ func watchSSDRuntime() error {
 	return ssdCommand(ctx, "", "/usr/bin/systemctl", "--no-block", "start", "htool-ssd.service")
 }
 
+func ssdEnginesStopped(ctx context.Context) (bool, error) {
+	raw, err := exec.CommandContext(ctx, "/usr/bin/systemctl", "show", "--property=ActiveState", "--value",
+		"docker.service", "containerd.service").Output()
+	if err != nil {
+		return false, err
+	}
+	states := strings.Fields(string(raw))
+	if len(states) != 2 {
+		return false, errors.New("无法确认 Docker 和 containerd 均已停止")
+	}
+	for _, state := range states {
+		if state != "inactive" && state != "failed" {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 func stopLostSSDRuntime(ctx context.Context) error {
 	return ssdCommand(ctx, "", "/usr/bin/systemctl", "--no-block", "stop",
 		"docker.socket", "docker.service", "containerd.service")
 }
 
-func releaseLostSSD(ctx context.Context, state ssdMigration, mounts []ssdMount, source ssdMount) error {
+func releaseLostSSD(ctx context.Context, state ssdMigration, mounts []ssdMount, device, top string) error {
+	stopped, err := ssdEnginesStopped(ctx)
+	if err != nil {
+		return err
+	}
+	if !stopped {
+		log.Print("SSD backing device disappeared; requesting container services to stop")
+		return stopLostSSDRuntime(ctx)
+	}
+
 	var stale []string
 	for _, name := range ssdStoreNames {
 		store, err := uniqueSSDMount(mounts, ssdStorePath(name))
@@ -215,26 +231,17 @@ func releaseLostSSD(ctx context.Context, state ssdMigration, mounts []ssdMount, 
 		if store.Target == "" {
 			continue
 		}
-		if store.DevNumber != source.DevNumber || store.FSType != "ext4" || store.FSRoot != state.expectedRoot(name) {
+		if !ssdStoreMountOwned(state, device, store, name) {
 			return errors.New("容器存储存在未知挂载，未解除挂载")
 		}
 		stale = append(stale, store.Target)
 	}
-	for _, unit := range []string{"docker.socket", "docker.service", "containerd.service"} {
-		raw, err := exec.CommandContext(ctx, "/usr/bin/systemctl", "show", "--property=ActiveState", "--value", unit).Output()
-		if err != nil {
-			return err
-		}
-		switch strings.TrimSpace(string(raw)) {
-		case "inactive", "failed":
-		default:
-			log.Print("SSD backing device disappeared; requesting container services to stop")
-			return stopLostSSDRuntime(ctx)
-		}
+	if top != "" {
+		stale = append(stale, top)
 	}
 	// A normal unmount refuses to detach live filesystems. Retry after Docker
 	// shuts down instead of hiding a still-busy mount with lazy unmount.
-	for _, target := range append(stale, source.Target) {
+	for _, target := range stale {
 		if err := syscall.Unmount(target, 0); err != nil {
 			return fmt.Errorf("无法解除失效的 SSD 挂载 %s: %w", target, err)
 		}
@@ -295,6 +302,22 @@ func mountSSDStores(ctx context.Context) error {
 	if ssdMountReplaced(previous, source, sequence) {
 		return errors.New("SSD 仍有上一次接入的挂载，等待后台解除后再重试")
 	}
+	present, ready, err := ssdRuntimeMountStatus(state, source, mounts)
+	if err != nil {
+		return err
+	}
+	if present != ready {
+		return errors.New("容器存储存在其他挂载或只读挂载，未接入 SSD")
+	}
+	if ready != len(ssdStoreNames) {
+		stopped, err := ssdEnginesStopped(ctx)
+		if err != nil {
+			return err
+		}
+		if !stopped {
+			return errors.Join(errors.New("正在暂停容器服务，请等待 SSD 挂载恢复"), stopLostSSDRuntime(ctx))
+		}
+	}
 	raw, err := json.Marshal(session)
 	if err != nil {
 		return err
@@ -353,7 +376,8 @@ func mountSSDStores(ctx context.Context) error {
 			return err
 		}
 	}
-	return queueSSDRuntimes(ctx, false)
+	return ssdCommand(ctx, "", "/usr/bin/systemctl", "--no-block", "start",
+		"containerd.service", "docker.socket", "docker.service", "htool-ssd-resume.service")
 }
 
 func ensureSSDDirectory(path string, create bool) error {
@@ -433,11 +457,6 @@ func previewSSDMigration(ctx context.Context, state ssdMigration) (ssdMigrationP
 	if err != nil {
 		return plan, err
 	}
-	available, ok := ssdMountSpace(mount)
-	if !ok {
-		return plan, errors.New("无法确认 SSD 可用容量")
-	}
-	plan.Available = available
 	if err := checkSSDStockRuntime(ctx, true); err != nil {
 		return plan, err
 	}
@@ -454,22 +473,60 @@ func previewSSDMigration(ctx context.Context, state ssdMigration) (ssdMigrationP
 		if resolved, err := filepath.EvalSymlinks(path); err != nil || resolved != path || coveringMount(path, rawMounts) != userdata {
 			return plan, fmt.Errorf("%s 未使用默认 eMMC 数据目录", path)
 		}
-		bytes, err := ssdTreeSize(ctx, path)
-		if err != nil {
-			return plan, err
-		}
-		plan.Bytes += bytes
-		if state.State == "interrupted" {
-			if bytes, err := ssdTreeSize(ctx, ssdHostPath(state.source(name))); err == nil {
-				plan.Available += bytes
-			}
-		}
 	}
-	if plan.Bytes > plan.Available || plan.Available-plan.Bytes < 64<<20 {
-		return plan, fmt.Errorf("SSD 容量不足：需要 %d 字节和 64 MiB 余量，可用 %d 字节", plan.Bytes, plan.Available)
+	plan.Bytes, plan.Available, err = checkSSDForwardSpace(ctx, state, mount, state.State == "interrupted")
+	if err != nil {
+		return plan, err
 	}
 	err = inspectSSDWorkloads(ctx, &plan)
 	return plan, err
+}
+
+func checkSSDForwardSpace(ctx context.Context, state ssdMigration, mount ssdMount, reuse bool) (bytes, available uint64, err error) {
+	available, freeInodes, ok := ssdMountCapacity(mount)
+	if !ok {
+		return 0, 0, errors.New("无法确认 SSD 可用空间和 inode")
+	}
+	var inodes uint64
+	for _, name := range ssdStoreNames {
+		size, entries, err := ssdStoreUsage(ctx, ssdHostPath(ssdStorePath(name)))
+		if err != nil {
+			return 0, 0, err
+		}
+		bytes += size
+		inodes += entries
+		if !reuse {
+			continue
+		}
+		// Only include files from this same interrupted transaction.
+		root := ssdHostPath(ssdTarget)
+		if err := checkSSDStagePath(state, name, root, false); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return 0, 0, err
+		}
+		path := ssdHostPath(state.source(name))
+		size, entries, err = ssdStoreUsage(ctx, path)
+		if err != nil {
+			return 0, 0, err
+		}
+		available += size
+		freeInodes += entries
+	}
+	if !ssdCopyFits(bytes, inodes, available, freeInodes) {
+		return bytes, available, fmt.Errorf("SSD 可用空间或 inode 不足。待复制 %d 字节、%d 个条目，可用 %d 字节、%d 个 inode，另需预留 64 MiB 和 128 个 inode",
+			bytes, inodes, available, freeInodes)
+	}
+	return bytes, available, nil
+}
+
+func ssdStoreUsage(ctx context.Context, path string) (uint64, uint64, error) {
+	bytes, err := ssdTreeSize(ctx, path)
+	if err != nil {
+		return 0, 0, err
+	}
+	inodes, err := ssdTreeUsage(ctx, path, "--inodes")
+	return bytes, inodes, err
 }
 
 func inspectSSDWorkloads(ctx context.Context, plan *ssdMigrationPreview) error {
@@ -594,10 +651,14 @@ func waitForSSDSource(ctx context.Context, state ssdMigration) (*os.File, ssdMou
 }
 
 func openSSDPinnedDir(path, mountID string) (*os.File, error) {
+	return openSSDDir(ssdHostPath(path), mountID)
+}
+
+func openSSDDir(path, mountID string) (*os.File, error) {
 	if mountID == "" {
 		return nil, errors.New("无法确认复制目录的挂载")
 	}
-	fd, err := syscall.Open(ssdHostPath(path), syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -608,6 +669,31 @@ func openSSDPinnedDir(path, mountID string) (*os.File, error) {
 		return nil, fmt.Errorf("目录 %s 已离开已核对的挂载", path)
 	}
 	return file, nil
+}
+
+func ssdBackupMountID(ctx context.Context, expected resetMount) (string, error) {
+	current, err := readSSDProcessMounts(ctx, strconv.Itoa(os.Getpid()))
+	if err != nil {
+		return "", err
+	}
+	session, err := readSSDMountSession()
+	if err != nil || session.Device == "" || session.DiskSeq == 0 {
+		return "", errors.New("无法确认宿主机活动 SSD 卷")
+	}
+	mount, err := uniqueSSDMount(current, expected.Target)
+	if err != nil || mount.ID == "" || mount.DevNumber != session.Device || mount.FSRoot != expected.FSRoot ||
+		mount.FSType != expected.Fstype || mount.Source != expected.Source {
+		return "", errors.New("维护服务未看到活动 SSD 卷")
+	}
+	return mount.ID.String(), nil
+}
+
+func pinSSDBackupDir(path, mountID string) (*os.File, string, error) {
+	file, err := openSSDDir(path, mountID)
+	if err != nil {
+		return nil, "", err
+	}
+	return file, ssdPinnedPath(file) + "/.", nil
 }
 
 func ssdPinnedPath(file *os.File) string {
@@ -780,7 +866,7 @@ func resumeSSDMigrationApplications() error {
 		}()
 	}
 	var pausedErr error
-	if state.State == "active" && resetPending(paused) {
+	if (state.State == "active" || state.State == "returned") && resetPending(paused) {
 		pausedErr = resumeApplications(maintenanceDir)
 	}
 	if !state.Recovery {
@@ -815,7 +901,7 @@ func resumeSSDMigrationApplications() error {
 		}
 	}
 	state.Panels = pending
-	state.Recovery = len(failures) != 0
+	state.Recovery = len(failures) != 0 || pausedErr != nil
 	return errors.Join(pausedErr, errors.Join(failures...), saveSSDMigration(state))
 }
 
@@ -854,6 +940,14 @@ func ssdMigrationStage(ctx context.Context, state ssdMigration, update func(stri
 	emmc, err := uniqueSSDMount(actual, userdata.Target)
 	if err != nil || emmc.ID == "" || emmc.FSType != "ext4" || emmc.Source != userdata.Source {
 		return errors.New("无法唯一确认 eMMC 数据源挂载")
+	}
+	for _, name := range ssdStoreNames {
+		if err := coverSSDStoreSource(ssdStorePath(name), mounts, userdata); err != nil {
+			return err
+		}
+	}
+	if _, _, err := checkSSDForwardSpace(ctx, state, target, true); err != nil {
+		return err
 	}
 	for _, name := range ssdStoreNames {
 		update("正在复制并校验 " + name)
@@ -964,7 +1058,7 @@ func verifySSDCopiedInventory(ctx context.Context, plan ssdMigrationPreview) err
 }
 
 func (m *maintenance) handleSSDMigration(w http.ResponseWriter, r *http.Request, owner string) {
-	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 	if r.Method == http.MethodGet {
 		state, err := readSSDMigration()

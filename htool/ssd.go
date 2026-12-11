@@ -248,5 +248,6 @@ func (m *maintenance) serveSSDInventory(w http.ResponseWriter, r *http.Request) 
 	setup.Working = m.ssdWorking
 	m.mu.Unlock()
 	migration := m.ssdMigrationStatus(ctx, setup)
+	setup.CanForget = setup.BindingID != "" && ssdBindingCanBeForgotten(migration.State, migration.Resume)
 	maintenanceJSON(w, ssdSnapshot{Disks: disks, Setup: setup, Migration: migration, MountsKnown: mountsKnown, DockerRoot: <-dockerResult, ContainerdRoot: containerd})
 }

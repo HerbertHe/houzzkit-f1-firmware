@@ -50,6 +50,7 @@ type ssdCandidate struct {
 type ssdSetupView struct {
 	BindingID  string         `json:"binding_id,omitempty"`
 	Working    bool           `json:"working"`
+	CanForget  bool           `json:"can_forget"`
 	Status     string         `json:"status"`
 	UUID       string         `json:"uuid,omitempty"`
 	Candidates []ssdCandidate `json:"candidates"`

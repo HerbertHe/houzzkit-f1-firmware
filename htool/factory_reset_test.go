@@ -165,3 +165,22 @@ func TestSharedDirectoryDataRequiresMatchingBackingFilesystem(t *testing.T) {
 		t.Fatal("accepted a different shared directory")
 	}
 }
+
+func TestFactoryPreviewOmitsOnlyKnownStaleSSDBinds(t *testing.T) {
+	state := ssdMigration{ID: "migration", State: "active"}
+	session := ssdMountSession{MountID: "42", Device: "259:1", DiskSeq: 7}
+	base := resetMount{Target: "/userdata", Source: "/dev/mmcblk0p6[/userdata]", FSRoot: "/userdata", Fstype: "ext4"}
+	mount := resetMount{Target: ssdStorePath("docker"), Source: "/dev/nvme0n1p1[/data]",
+		FSRoot: state.expectedRoot("docker"), Fstype: "ext4", Options: "ro"}
+	host := ssdMount{Target: mount.Target, Source: mount.Source, FSRoot: mount.FSRoot, FSType: mount.Fstype,
+		DevNumber: session.Device, VFSOptions: "ro,nodev,nosuid"}
+	input := []resetMount{base, mount}
+	actual, err := excludeFactorySSDBinds(state, input, []ssdMount{host}, session)
+	if err != nil || len(actual) != 1 || actual[0] != base || input[1] != mount {
+		t.Fatalf("failed to isolate the stale SSD bind: %v, %v", actual, err)
+	}
+	host.DevNumber = "259:2"
+	if _, err := excludeFactorySSDBinds(state, input, []ssdMount{host}, session); err == nil {
+		t.Fatal("ignored an unrecognized mount")
+	}
+}

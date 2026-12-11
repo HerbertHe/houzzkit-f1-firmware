@@ -34,9 +34,10 @@ var volumeName = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,254}$")
 
 type backupSource struct {
 	portable.Item
-	path    string
-	payload []byte
-	warn    string
+	path       string
+	payload    []byte
+	warn       string
+	ssdMountID string
 }
 
 type backupAccount struct {
@@ -216,10 +217,18 @@ func backupInventory(ctx context.Context, profile string) (portable.Manifest, []
 			sources = append(sources, s)
 		}
 		sources = append(sources, pathSource("srv", "/srv 中的业务文件", hostDataPath("/srv")), pathSource("panel-apps", "1Panel 应用数据", hostDataPath("/opt/1panel/apps")), pathSource("image-files", "管理员预选的 Docker 镜像归档", "/var/lib/htool-export/images"))
-		volumes, err := localVolumes(ctx)
+		var volumes []dockerVolume
+		runtimeErr := backupSSDStoreUnavailable()
+		err = runtimeErr
+		if runtimeErr == nil {
+			volumes, err = localVolumes(ctx)
+		}
 		if err != nil {
 			item := payloadSource("docker", "Docker 卷清单", nil)
 			item.Status, item.Note = "unavailable", "Docker 无法连接。未采集容器数据"
+			if runtimeErr != nil {
+				item.Note = runtimeErr.Error()
+			}
 			sources = append(sources, item)
 		} else {
 			dockerReady = true
@@ -244,7 +253,7 @@ func backupInventory(ctx context.Context, profile string) (portable.Manifest, []
 	for i := range sources {
 		source := &sources[i]
 		if source.Status == "ready" && source.path != "" {
-			if err := backupStorageMount(ctx, source.path, mounts); err != nil {
+			if _, err := backupStorageMount(ctx, source.path, mounts, source.Kind == "volume"); err != nil {
 				source.Status, source.Note = "unavailable", err.Error()
 			}
 		}
@@ -333,6 +342,10 @@ func readDirectoryMetadata(path string) (*portable.DirectoryMetadata, error) {
 	if !info.IsDir() || !realDirectory(path) {
 		return nil, errors.New("备份路径已变化")
 	}
+	return directoryBackupMetadata(path, info)
+}
+
+func directoryBackupMetadata(path string, info os.FileInfo) (*portable.DirectoryMetadata, error) {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
 		return nil, errors.New("无法读取备份目录属主")
@@ -356,10 +369,18 @@ func copySource(ctx context.Context, archive *portable.Writer, source backupSour
 		return archive.Add(&tar.Header{Name: "data/" + source.ID + "/data.txt", Typeflag: tar.TypeReg, Mode: 0600,
 			Size: int64(len(source.payload)), ModTime: time.Unix(0, 0)}, bytes.NewReader(source.payload))
 	}
-	if !realDirectory(source.path) {
+	path := source.path
+	if source.ssdMountID != "" {
+		file, pinned, err := pinSSDBackupDir(path, source.ssdMountID)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		path = pinned
+	} else if !realDirectory(path) {
 		return errors.New("backup source changed")
 	}
-	root, err := os.OpenRoot(source.path)
+	root, err := os.OpenRoot(path)
 	if err != nil {
 		return err
 	}
@@ -381,7 +402,7 @@ func copySource(ctx context.Context, archive *portable.Writer, source backupSour
 		}
 		link := ""
 		if info.Mode()&os.ModeSymlink != 0 {
-			link, err = os.Readlink(filepath.Join(source.path, name))
+			link, err = os.Readlink(filepath.Join(path, name))
 			if err != nil {
 				return err
 			}
@@ -411,7 +432,7 @@ func copySource(ctx context.Context, archive *portable.Writer, source backupSour
 			links[key] = header.Name
 		}
 		if header.Typeflag == tar.TypeReg || header.Typeflag == tar.TypeDir {
-			header.Xattrs, err = readBackupACL(filepath.Join(source.path, name))
+			header.Xattrs, err = readBackupACL(filepath.Join(path, name))
 			if err != nil {
 				return err
 			}
@@ -472,7 +493,16 @@ func containersToStop(containers []runningContainer, sources []backupSource) ([]
 }
 
 func pauseApplications(ctx context.Context, stateDir string, sources []backupSource) (func() error, error) {
-	if err := resumeApplications(stateDir); err != nil {
+	runtimeErr := backupSSDStoreUnavailable()
+	if runtimeErr != nil {
+		stopped, err := ssdEnginesStopped(ctx)
+		if err != nil || !stopped {
+			return nil, fmt.Errorf("无法确认缺盘时容器服务已停写：%w", errors.Join(runtimeErr, err))
+		}
+		if resetPending(filepath.Join(stateDir, "paused-runtime.json")) {
+			return nil, fmt.Errorf("上次维护的应用恢复清单仍在等待 SSD：%w", runtimeErr)
+		}
+	} else if err := resumeApplications(stateDir); err != nil {
 		return nil, fmt.Errorf("上次维护暂停的应用尚未全部恢复：%w", err)
 	}
 	checkDocker, pausePanel := false, false
@@ -488,7 +518,7 @@ func pauseApplications(ctx context.Context, stateDir string, sources []backupSou
 	}
 
 	state := pausedRuntime{}
-	if checkDocker {
+	if checkDocker && runtimeErr == nil {
 		if _, err := os.Stat("/run/docker.sock"); err == nil {
 			list, err := docker(ctx, "ps", "-q", "--no-trunc")
 			if err != nil {
@@ -644,10 +674,12 @@ func writeBackup(ctx context.Context, stateDir string, dst io.Writer, m portable
 		}
 		for i, source := range sources {
 			if source.Status == "ready" && source.path != "" {
-				if err := backupStorageMount(ctx, source.path, mounts); err != nil {
+				mountID, err := backupStorageMount(ctx, source.path, mounts, source.Kind == "volume")
+				if err != nil {
 					return false, fmt.Errorf("%s: %w", source.Name, err), nil
 				}
-				metadata, err := readDirectoryMetadata(source.path)
+				sources[i].ssdMountID = mountID
+				metadata, err := backupSourceMetadata(sources[i])
 				if err != nil {
 					return false, fmt.Errorf("%s: %w", source.Name, err), nil
 				}
@@ -672,27 +704,66 @@ func writeBackup(ctx context.Context, stateDir string, dst io.Writer, m portable
 	return writer.HasIssues(), writer.Close(), nil
 }
 
-func backupStorageMount(ctx context.Context, path string, mounts []resetMount) error {
-	original := maintenancePathMount(path, mounts)
-	if original == nil || !managedDockerVolume(path) {
-		return original
+func backupSourceMetadata(source backupSource) (*portable.DirectoryMetadata, error) {
+	if source.ssdMountID == "" {
+		return readDirectoryMetadata(source.path)
 	}
-	verified, err := activeSSDMounts(mounts)
+	file, path, err := pinSSDBackupDir(source.path, source.ssdMountID)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	return directoryBackupMetadata(path, info)
+}
+
+func backupSSDStoreUnavailable() error {
+	state, err := readSSDMigration()
 	if err != nil {
 		return err
 	}
-	active := coveringMount(path, mounts)
-	if !slices.Contains(verified, active) {
-		return original
+	if state.blocksRuntime() {
+		return errors.New("容器存储迁移进行中，未采集容器数据")
 	}
-	current, err := readResetMounts(ctx)
-	if err != nil || coveringMount(path, current) != active {
-		return errors.New("维护服务未看到活动 SSD 卷")
-	}
-	for _, mount := range mounts {
-		if mount.Target != "" && mountedUnder(mount.Target, path) {
-			return fmt.Errorf("备份卷包含独立挂载：%s", mount.Target)
+	if state.State == "active" {
+		if err := ssdRuntimeAllowed(); err != nil {
+			return fmt.Errorf("SSD 容器存储未就绪，未采集容器数据：%w", err)
 		}
 	}
 	return nil
+}
+
+func backupStorageMount(ctx context.Context, path string, mounts []resetMount, volume bool) (string, error) {
+	if !volume {
+		return "", maintenancePathMount(path, mounts)
+	}
+	state, err := readSSDMigration()
+	if err != nil {
+		return "", err
+	}
+	if state.State != "active" {
+		return "", maintenancePathMount(path, mounts)
+	}
+	if !managedDockerVolume(path) {
+		return "", errors.New("Docker 卷未使用固件管理的 SSD 路径")
+	}
+	// While the SSD is authoritative, the lower eMMC path can have the
+	// same name. Never apply the ordinary userdata fallback to a volume.
+	verified, err := activeSSDMounts(mounts)
+	if err != nil {
+		return "", err
+	}
+	active := coveringMount(path, mounts)
+	if !slices.Contains(verified, active) {
+		return "", errors.New("Docker 卷未位于活动 SSD，已跳过 eMMC 旧副本")
+	}
+	for _, mount := range mounts {
+		if mount.Target != "" && mountedUnder(mount.Target, path) {
+			return "", fmt.Errorf("备份卷包含独立挂载：%s", mount.Target)
+		}
+	}
+	return ssdBackupMountID(ctx, active)
 }

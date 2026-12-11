@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -15,12 +16,12 @@ const ssdMigrationState = sharedIdentityRoot + "/ssd-runtime.json"
 const ssdMigrationURL = "/api/v1/storage/ssd/migration"
 const ssdMigrationRoot = ssdTarget + "/.houzzkit-runtime"
 const ssdLowerData = "/run/houzzkit/sysroot/userdata"
-const ssdReturnReserve = 64 << 20
-const ssdReturnInodeReserve = 128
+const ssdCopyReserve = 64 << 20
+const ssdCopyInodeReserve = 128
 
-func ssdReturnFits(bytes, inodes, freeBytes, freeInodes uint64) bool {
-	return freeBytes >= ssdReturnReserve && bytes <= freeBytes-ssdReturnReserve &&
-		freeInodes >= ssdReturnInodeReserve && inodes <= freeInodes-ssdReturnInodeReserve
+func ssdCopyFits(bytes, inodes, freeBytes, freeInodes uint64) bool {
+	return freeBytes >= ssdCopyReserve && bytes <= freeBytes-ssdCopyReserve &&
+		freeInodes >= ssdCopyInodeReserve && inodes <= freeInodes-ssdCopyInodeReserve
 }
 
 func referencesSSDLower(path string) bool {
@@ -125,6 +126,19 @@ func (state *ssdMigration) addRunning(ids []string) error {
 	return nil
 }
 
+func (state *ssdMigration) beginReturn(running, panels []string) error {
+	if err := state.addRunning(running); err != nil {
+		return err
+	}
+	for _, unit := range panels {
+		if !slices.Contains(state.Panels, unit) {
+			state.Panels = append(state.Panels, unit)
+		}
+	}
+	state.State, state.Recovery, state.OldCopyCleared = "returning", true, false
+	return nil
+}
+
 func (state ssdMigration) blocksRuntime() bool {
 	return state.State == "copying" || state.State == "returning"
 }
@@ -152,10 +166,17 @@ func (state ssdMigration) expectedRoot(name string) string {
 
 // Compare the backing device and filesystem-relative root. Equal path names
 // alone cannot distinguish an active SSD bind from the eMMC directories below.
+func ssdStoreMountOwned(state ssdMigration, device string, mount ssdMount, name string) bool {
+	return device != "" && mount.DevNumber == device && mount.FSType == "ext4" &&
+		mount.Target == ssdStorePath(name) && mount.FSRoot == state.expectedRoot(name)
+}
+
 func ssdStoreMountMatches(state ssdMigration, source, mount ssdMount, name string) bool {
-	return source.DevNumber != "" && mount.DevNumber == source.DevNumber && mount.FSType == "ext4" &&
-		mount.Target == ssdStorePath(name) && mount.FSRoot == state.expectedRoot(name) &&
-		ssdMountWritable(mount)
+	return ssdStoreMountOwned(state, source.DevNumber, mount, name) && ssdMountWritable(mount)
+}
+
+func ssdBindingCanBeForgotten(state string, recovery bool) bool {
+	return state == "" || !recovery && (state == "interrupted" || state == "returned")
 }
 
 type ssdMigrationView struct {
@@ -264,9 +285,45 @@ type ssdMountSession struct {
 	DiskSeq uint64
 }
 
+func (session ssdMountSession) matches(mount ssdMount, sequence uint64) bool {
+	return session.MountID != "" && session.MountID == mount.ID.String() &&
+		session.Device == mount.DevNumber && sequence != 0 && session.DiskSeq == sequence
+}
+
 // The mount ID identifies the mount we created; the disk sequence also
 // detects removal and reinsertion between timer ticks with the same major/minor.
 func ssdMountReplaced(session ssdMountSession, mount ssdMount, sequence uint64) bool {
 	return session.MountID != "" && session.MountID == mount.ID.String() &&
 		session.Device == mount.DevNumber && session.DiskSeq != 0 && session.DiskSeq != sequence
+}
+
+func ssdRuntimeMountStatus(state ssdMigration, source ssdMount, mounts []ssdMount) (present, ready int, err error) {
+	for _, name := range ssdStoreNames {
+		mount, err := uniqueSSDMount(mounts, ssdStorePath(name))
+		if err != nil {
+			return 0, 0, err
+		}
+		if mount.Target != "" {
+			present++
+		}
+		if ssdStoreMountMatches(state, source, mount, name) {
+			ready++
+		}
+	}
+	return present, ready, nil
+}
+
+const ssdMountSessionPath = "/run/htool-ssd-mount.json"
+
+func readSSDMountSession() (ssdMountSession, error) {
+	var session ssdMountSession
+	raw, err := os.ReadFile(ssdMountSessionPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return session, nil
+	}
+	if err != nil {
+		return session, err
+	}
+	err = json.Unmarshal(raw, &session)
+	return session, err
 }

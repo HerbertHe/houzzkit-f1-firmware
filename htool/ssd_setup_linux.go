@@ -171,10 +171,10 @@ func applySSDAction(ctx context.Context, action, id string) error {
 		if err != nil {
 			return err
 		}
-		interruptedMigration = (state.State == "interrupted" || state.State == "returned") && !state.Recovery
-		if state.State != "" && !interruptedMigration {
+		if !ssdBindingCanBeForgotten(state.State, state.Recovery) {
 			return errors.New("当前 SSD 正在使用或容器尚未恢复，保留绑定以供数据恢复")
 		}
+		interruptedMigration = state.State != ""
 		unlock, err := lockSSDMount()
 		if err != nil {
 			return err

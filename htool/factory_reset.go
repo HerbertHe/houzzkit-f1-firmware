@@ -373,14 +373,11 @@ func buildFactoryPlan(ctx context.Context, stateDir string) (factoryPlan, error)
 	if err != nil {
 		return plan, err
 	}
-	if state.State == "active" &&
-		(coveringMount(ssdStorePath("docker"), mounts).Target == ssdStorePath("docker") ||
-			coveringMount(ssdStorePath("containerd"), mounts).Target == ssdStorePath("containerd")) {
-		verified, err := activeSSDMounts(mounts)
+	if state.State == "active" || state.State == "returned" {
+		mounts, err = factorySSDPreviewMounts(ctx, state, mounts)
 		if err != nil {
 			return plan, err
 		}
-		mounts = slices.DeleteFunc(mounts, func(m resetMount) bool { return slices.Contains(verified, m) })
 	}
 	for _, path := range candidates {
 		if !resetPending(path) {
@@ -403,6 +400,49 @@ func buildFactoryPlan(ctx context.Context, stateDir string) (factoryPlan, error)
 	}
 	slices.Sort(plan.Paths)
 	return plan, nil
+}
+
+func factorySSDPreviewMounts(ctx context.Context, state ssdMigration, mounts []resetMount) ([]resetMount, error) {
+	hasBind := false
+	for _, name := range ssdStoreNames {
+		hasBind = hasBind || coveringMount(ssdStorePath(name), mounts).Target == ssdStorePath(name)
+	}
+	if !hasBind {
+		return mounts, nil
+	}
+	host, err := readSSDMounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	session, err := readSSDMountSession()
+	if err != nil {
+		return nil, err
+	}
+	return excludeFactorySSDBinds(state, mounts, host, session)
+}
+
+// Ignore only known SSD binds in the preview, including read-only or stale
+// binds. The boot-time reset still requires all targets to be on the eMMC.
+func excludeFactorySSDBinds(state ssdMigration, mounts []resetMount, host []ssdMount, session ssdMountSession) ([]resetMount, error) {
+	var verified []resetMount
+	for _, name := range ssdStoreNames {
+		target := ssdStorePath(name)
+		at := coveringMount(target, mounts)
+		current, err := uniqueSSDMount(host, target)
+		if err != nil {
+			return nil, err
+		}
+		if at.Target != target && current.Target == "" {
+			continue
+		}
+		if session.MountID == "" || session.DiskSeq == 0 ||
+			!ssdStoreMountOwned(state, session.Device, current, name) ||
+			at.Target != target || at.FSRoot != current.FSRoot || at.Fstype != current.FSType || at.Source != current.Source {
+			return nil, fmt.Errorf("无法确认 %s 的残留 SSD 挂载，未生成恢复出厂计划", target)
+		}
+		verified = append(verified, at)
+	}
+	return slices.DeleteFunc(slices.Clone(mounts), func(m resetMount) bool { return slices.Contains(verified, m) }), nil
 }
 
 func factoryPlanRevision(p factoryPlan) string {

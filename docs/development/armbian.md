@@ -10,7 +10,7 @@
 
 - 设备为 Houzzkit Force1，RK3568、4 GB 内存、板载 32 GB eMMC，支持可选 M.2 NVMe SSD。
 - 首版采用 Armbian Ubuntu 24.04 LTS ARM64 Minimal。eMMC 承载 bootloader、`/boot` 和 ext4 根文件系统 `/`。通过 Rockchip USB 协议直接写入 eMMC。TF 卡和 `armbian-install` 均无需参与刷写。
-- 无 SSD 时系统可独立启动，Docker 可使用 eMMC。SSD 初始化和 Docker 数据迁移列入 [后续 SSD 管理计划](../roadmap/ssd.md)。
+- 系统始终从 eMMC 启动。Docker 默认使用 eMMC，迁往 SSD 后由工作台管理迁回和旧副本清理。 [SSD 管理](../maintenance/storage.md#配置-ssd-数据盘)
 - 默认运行 `multi-user.target`，保留 HDMI TTY、串口诊断、SSH、双以太网口和 Avahi。`eno1` 使用与 Ubuntu 相同的 DHCP 配置及静态直连地址 `192.168.55.1/24`，其他有线网口使用 DHCP。仅接 `eno1` 时可使用 DHCP 网关和 DNS，两个网口均有默认路由时优先使用其他有线网口。SSH 禁止 root 登录。管理口上的首启页面可通过 `https://houzzkit.local` 或管理口实际 IP 访问。镜像不安装桌面、显示管理器、Xorg 或 Wayland。
 - Home Assistant、Mosquitto 和 Zigbee2MQTT 可由用户通过 Compose v2 部署。Zigbee2MQTT 独占 Zigbee 协调器，Home Assistant 通过 MQTT 接入。1Panel 由用户按需安装，用于辅助管理。
 
@@ -60,30 +60,24 @@
 
 ## 4. 阶段三：可选 SSD 数据盘与迁移
 
-本节是后续 SSD 方案，当前工作台尚未提供 SSD 初始化或 Docker 数据迁移。基础固件提供 Docker 和 Compose；以下挂载及迁移步骤用于后续实现与验收，日常使用见[数据与存储](../maintenance/storage.md)。
+Armbian 与 Ubuntu 共用 SSD 管理逻辑。工作台可以初始化空盘或复用已有 ext4 分区、迁移 Docker 数据、迁回 eMMC，以及清理 eMMC 旧副本。 [数据与存储操作指南](../maintenance/storage.md#配置-ssd-数据盘)
 
-| 模式 | Docker 与应用数据 | SSD 故障行为 |
+| 模式 | Docker 与 containerd 数据 | SSD 缺失时 |
 | --- | --- | --- |
-| 默认 eMMC | Docker `/userdata/docker`，containerd `/userdata/containerd`。应用可使用受管 `/srv` 或 Compose 命名卷 | SSD 无需存在 |
-| 已启用 SSD | ext4 数据盘按 UUID 挂载到 `/mnt/ssd`。Docker 目录 `/mnt/ssd/docker`，应用目录 `/mnt/ssd/apps`。如使用 containerd image store，持久目录使用 `/mnt/ssd/containerd` | 系统仍可从 eMMC 启动，SSH、TTY 和 Avahi 保持可用，容器暂停 |
+| 默认 eMMC | `/userdata/docker` 和 `/userdata/containerd` 都位于 eMMC | 容器和系统照常启动 |
+| 已迁往 SSD | 两个运行时路径保持原样，通过绑定挂载接入 `/mnt/ssd/.houzzkit-runtime/<迁移编号>/` 内的对应目录。运行时目录之外的宿主机绑定目录留在原位 | 系统、SSH 和工作台仍可启动。Docker 和 containerd 保持暂停，接回原盘后恢复 |
 
-`/etc/fstab` 中数据盘记录的目标形态如下。用 `lsblk -f` 或 `blkid` 确认真实 UUID。默认镜像不预填设备专属 UUID。
+工作台把盘身份、分区标识和 ext4 UUID 保存在 eMMC。固件进入多用户运行状态后，由 `htool-ssd.service` 挂载数据盘。保持固件管理的挂载，避免在 `/etc/fstab` 为 `/mnt/ssd` 添加重复条目。容器运行时在启动前核对 SSD 和两个绑定挂载。检测到部分挂载失效时，后台先停止容器运行时再接回存储。
 
-```text
-UUID=<SSD_EXT4_UUID> /mnt/ssd ext4 defaults,nofail,x-systemd.device-timeout=10s 0 2
+可用以下命令分别核对数据盘和两个运行时目录的实际挂载。迁移后 `docker info` 显示的 Docker Root Dir 仍是 `/userdata/docker`，应使用挂载来源和设备号判断实际存储位置。
+
+```sh
+findmnt --mountpoint /mnt/ssd -o TARGET,SOURCE,FSTYPE,OPTIONS
+findmnt --mountpoint /userdata/docker -o TARGET,SOURCE,FSROOT,MAJ:MIN
+findmnt --mountpoint /userdata/containerd -o TARGET,SOURCE,FSROOT,MAJ:MIN
 ```
 
-在 SSD 模式为 Docker、Docker socket、依赖 SSD 的 containerd 和 Compose unit 增加挂载依赖及重复可执行的前置检查。检查要确认 `/mnt/ssd` 本身是挂载点、来源 UUID 正确、文件系统为 ext4 且可写，并且目标目录位于该挂载之下。挂载失败时拒绝启动容器服务，也不在根分区创建替代数据目录。测试可使用 `findmnt --mountpoint /mnt/ssd -no UUID,FSTYPE,OPTIONS` 检查匹配项。
-
-迁移按以下顺序实施：
-
-1. 记录 `docker info` 的存储后端及 Docker Root Dir、`docker volume ls`、`docker inspect` 的实际挂载。备份 Docker、containerd、Compose 配置和全部应用数据。
-2. 核对 SSD 型号、UUID、容量及现有文件。优先复用已有 ext4 数据盘。仅在确认选中空盘或已备份的数据盘后，初始化或格式化。通过挂载测试后再停服务。
-3. 停止 Compose 栈、Docker socket、Docker daemon 和相关 containerd 服务，确保 SQLite 等数据库停止写入。用保留属主、ACL、xattr 与硬链接的方式复制实际目录，例如离线树复制采用 `rsync -aHAX --numeric-ids`。分别处理 Docker 存储和应用 bind mount。
-4. 写入新路径和挂载依赖。保持 Docker 存储后端及版本一致，切换后核对镜像、卷、数据库和 Zigbee 配对记录。Compose bind mount 使用显式源路径，并避免自动创建不存在的宿主数据目录。
-5. SSD 写入前可通过旧配置恢复。切换后如果已有业务写入，先停服务，将最新数据迁回再切换。迁移成功并确认旧目录无服务引用后，用户可删除原盘副本。用户安装的 1Panel 继续连接原宿主 Docker socket，可启动迁移后的容器。工作台入口及清理规则见 [第二期 SSD 管理方案](../roadmap/ssd.md#docker-数据迁移)。
-
-Docker `data-root` 只影响引擎自身的数据。使用 containerd image store 时，还要配置 containerd 的存储目录。 [Docker daemon 目录](https://docs.docker.com/engine/daemon/)
+迁移与回迁均预检可用空间和 inode，在停写后复核。两端数据校验并落盘后才提交切换。切换前中断，容器恢复使用原活动存储；切换后保留另一侧的副本。1Panel 继续使用宿主原有 Docker socket。已将容器数据迁往 SSD 的设备，发起 OTA 时需要原盘在线；试启动确认可在缺盘时完成。 [迁移验收](../roadmap/ssd.md#实施与验收) · [SSD 上的容器与 OTA](../maintenance/ota.md#已将-docker-迁到-ssd)
 
 ## 5. 阶段四：系统与应用配置
 
@@ -113,9 +107,9 @@ Armbian 使用独立 Linux 工作流并固定构建输入。推送到 `main` 后
 | --- | --- | --- |
 | 1 | 不插 TF 卡和 SSD，经 USB 分别验证 LOADER 与 MASKROM 刷写，然后从 eMMC 冷启动 | Rockchip 工具能识别并完成升级，根挂载在 eMMC，通过管理口完成 htool 网页首启、验证普通账号 SSH 和 `su -`，HDMI TTY、Avahi 与双网口可用 |
 | 2 | 关机安装 SSD，再验证两次冷启动 | NVMe 稳定识别，根分区仍位于 eMMC |
-| 3 | 迁移 Docker 和应用数据 | `docker info` 的 Docker Root Dir、containerd 数据、卷、应用数据库与容器日志均位于 SSD |
+| 3 | 迁移 Docker 和应用数据 | 用 `findmnt` 确认两个运行时路径的实际来源为 SSD，再核对命名卷、应用数据库和容器日志。另行检查宿主机绑定目录的位置 |
 | 4 | 关机取下已配置的 SSD，再启动 | 主系统和 SSH 正常，Docker 与核心栈暂停，未在 eMMC 上生成误用的数据目录 |
-| 5 | 恢复 SSD 并重启容器服务 | 使用原 UUID，恢复 HA 历史、Zigbee 配对和 MQTT 数据 |
+| 5 | 关机接回原 SSD，再验证容器恢复 | 使用原 UUID，恢复 HA 历史、Zigbee 配对和 MQTT 数据 |
 | 6 | 运行至少 30 分钟，同时进行 Zigbee、MQTT 和 HA 历史写入。自行安装了 1Panel 时，再检查面板状态 | `docker stats` 与容器配置的内存上限一致，无宿主或容器 OOM，SSH 保持可用 |
 | 7 | 验证升级和恢复 | eMMC 更新后可启动，SSD 应用数据完整，Rockchip 恢复入口可用 |
 

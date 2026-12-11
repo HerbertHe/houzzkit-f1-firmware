@@ -117,8 +117,8 @@ func TestReferencesSSDLower(t *testing.T) {
 
 func TestSSDReturnSpaceReserve(t *testing.T) {
 	bytes, inodes := uint64(128<<20), uint64(2048)
-	freeBytes, freeInodes := bytes+ssdReturnReserve, inodes+ssdReturnInodeReserve
-	if !ssdReturnFits(bytes, inodes, freeBytes, freeInodes) {
+	freeBytes, freeInodes := bytes+ssdCopyReserve, inodes+ssdCopyInodeReserve
+	if !ssdCopyFits(bytes, inodes, freeBytes, freeInodes) {
 		t.Fatal("exact reserve boundary should fit")
 	}
 	for _, test := range []struct {
@@ -128,8 +128,77 @@ func TestSSDReturnSpaceReserve(t *testing.T) {
 		{freeBytes, freeInodes - 1},
 		{0, 0},
 	} {
-		if ssdReturnFits(bytes, inodes, test.bytes, test.inodes) {
+		if ssdCopyFits(bytes, inodes, test.bytes, test.inodes) {
 			t.Errorf("accepted %d free bytes and %d free inodes", test.bytes, test.inodes)
 		}
+	}
+}
+
+func TestSSDRuntimeMountStatus(t *testing.T) {
+	state := ssdMigration{ID: "transaction", State: "active"}
+	source := ssdMount{DevNumber: "259:1"}
+	valid := func(name string) ssdMount {
+		return ssdMount{Target: ssdStorePath(name), DevNumber: source.DevNumber, FSType: "ext4",
+			FSRoot: state.expectedRoot(name), VFSOptions: "rw,nodev,nosuid", FSOptions: "rw"}
+	}
+	docker, containerd := valid("docker"), valid("containerd")
+	foreign := containerd
+	foreign.DevNumber = "179:1"
+	for _, test := range []struct {
+		name           string
+		source         ssdMount
+		mounts         []ssdMount
+		present, ready int
+		wantErr        bool
+	}{
+		{"no mounts", source, nil, 0, 0, false},
+		{"partial bind", source, []ssdMount{docker}, 1, 1, false},
+		{"foreign bind", source, []ssdMount{docker, foreign}, 2, 1, false},
+		{"source missing", ssdMount{}, []ssdMount{docker, containerd}, 2, 0, false},
+		{"healthy", source, []ssdMount{docker, containerd}, 2, 2, false},
+		{"stacked", source, []ssdMount{docker, docker}, 0, 0, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			present, ready, err := ssdRuntimeMountStatus(state, test.source, test.mounts)
+			if present != test.present || ready != test.ready || (err != nil) != test.wantErr {
+				t.Fatalf("got present=%d ready=%d err=%v", present, ready, err)
+			}
+		})
+	}
+}
+
+func TestSSDCanForgetOnlyInactiveBindings(t *testing.T) {
+	for _, test := range []struct {
+		state          string
+		recovery, want bool
+	}{
+		{"", false, true},
+		{"error", false, false},
+		{"active", false, false},
+		{"copying", true, false},
+		{"returning", true, false},
+		{"returned", true, false},
+		{"returned", false, true},
+		{"interrupted", false, true},
+	} {
+		if got := ssdBindingCanBeForgotten(test.state, test.recovery); got != test.want {
+			t.Errorf("state %q recovery %v: got %v, want %v", test.state, test.recovery, got, test.want)
+		}
+	}
+}
+
+func TestSSDReturnKeepsPendingApplications(t *testing.T) {
+	pending := strings.Repeat("a", 64)
+	running := strings.Repeat("b", 64)
+	state := ssdMigration{State: "active", Recovery: true, OldCopyCleared: true,
+		Running: []string{pending}, Panels: []string{"1panel.service"}}
+	err := state.beginReturn([]string{running, pending}, []string{"1panel.service", "1panel-agent.service"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.State != "returning" || !state.Recovery || state.OldCopyCleared ||
+		!slices.Equal(state.Running, []string{pending, running}) ||
+		!slices.Equal(state.Panels, []string{"1panel.service", "1panel-agent.service"}) {
+		t.Fatalf("unexpected return state: %+v", state)
 	}
 }

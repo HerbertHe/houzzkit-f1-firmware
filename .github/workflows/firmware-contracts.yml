@@ -7,6 +7,8 @@ on:
       - 'docs/**'
       - '.agents/skills/**'
       - '.github/scripts/check-firmware-contracts.py'
+      - 'houzzkit-f1-bsp-k6199/u-boot/configs/houzzkit-ota.config'
+      - 'houzzkit-f1-bsp-k6199/u-boot/arch/arm/dts/rk3568-houzzkit-f1.dts'
       - '.github/workflows/firmware-contracts.yml'
   pull_request:
     paths:
@@ -14,6 +16,8 @@ on:
       - 'docs/**'
       - '.agents/skills/**'
       - '.github/scripts/check-firmware-contracts.py'
+      - 'houzzkit-f1-bsp-k6199/u-boot/configs/houzzkit-ota.config'
+      - 'houzzkit-f1-bsp-k6199/u-boot/arch/arm/dts/rk3568-houzzkit-f1.dts'
       - '.github/workflows/firmware-contracts.yml'
 
 permissions:
@@ -38,5 +42,7 @@ jobs:
             /houzzkit-f1-bsp-k6199/device/rockchip/common/scripts/build.sh
             /houzzkit-f1-bsp-k6199/device/rockchip/common/scripts/partition-helper
             /houzzkit-f1-bsp-k6199/device/rockchip/common/scripts/mk-firmware.sh
+            /houzzkit-f1-bsp-k6199/u-boot/configs/houzzkit-ota.config
+            /houzzkit-f1-bsp-k6199/u-boot/arch/arm/dts/rk3568-houzzkit-f1.dts
             /houzzkit-f1-bsp-k6199/u-boot/arch/arm/mach-rockchip/houzzkit_ota.c
       - run: python3 .github/scripts/check-firmware-contracts.py

@@ -554,8 +554,10 @@ PY_MISC_SEED
       fail "Fixed OTA USB package is missing the boot control seed"
     grep -qx 'CONFIG_HOUZZKIT_F1_OTA_BOOT=y' u-boot/.config ||
       fail "OTA USB package uses U-Boot without persistent boot control"
-    grep -qx 'CONFIG_DEFAULT_DEVICE_TREE="rk3568-houzzkit-f1"' u-boot/.config ||
-      fail "OTA USB package uses the wrong U-Boot device tree"
+    for config in DEFAULT_DEVICE_TREE OF_LIST; do
+      grep -qx "CONFIG_${config}=\"rk3568-houzzkit-f1\"" u-boot/.config ||
+        fail "OTA USB package uses the wrong U-Boot device tree for $config"
+    done
     for config in USING_KERNEL_DTB SYS_I2C_ROCKCHIP DM_PMIC PMIC_RK8XX DM_REGULATOR REGULATOR_RK8XX; do
       grep -qx "CONFIG_${config}=y" u-boot/.config || fail "Missing U-Boot PMIC dependency: $config"
     done
@@ -571,15 +573,25 @@ PY_MISC_SEED
     dd if="$uboot_fit" of="$uboot_dtb" bs=1 skip="$dtb_position" count="$dtb_size" status=none
     npu_pmic=/i2c@fdd40000/pmic@20
     npu_regulator="$npu_pmic/regulators/DCDC_REG4"
+    pmic_gpio=/pinctrl/gpio@fdd60000
+    pmic_pin=/pinctrl/f1-pmic/pmic-int
+    pmic_gpio_phandle=$(fdtget -t x "$uboot_dtb" "$pmic_gpio" phandle) ||
+      fail "Packed U-Boot FIT is missing the F1 PMIC GPIO phandle"
+    pmic_pin_phandle=$(fdtget -t x "$uboot_dtb" "$pmic_pin" phandle) ||
+      fail "Packed U-Boot FIT is missing the F1 PMIC pinctrl phandle"
+    read -r pin_bank pin_number pin_function pin_config extra <<< \
+      "$(fdtget -t x "$uboot_dtb" "$pmic_pin" rockchip,pins)"
     [[ "$(fdtget "$uboot_dtb" /i2c@fdd40000 status)" == okay &&
        "$(fdtget "$uboot_dtb" "$npu_pmic" compatible)" == rockchip,rk809 &&
        "$(fdtget -t x "$uboot_dtb" "$npu_pmic" reg)" == 20 &&
        "$(fdtget -t u "$uboot_dtb" "$npu_pmic" interrupts)" == "3 8" &&
+       -n "$pmic_gpio_phandle" && -n "$pmic_pin_phandle" &&
+       "$(fdtget -t x "$uboot_dtb" "$npu_pmic" interrupt-parent)" == "$pmic_gpio_phandle" &&
+       "$(fdtget -t x "$uboot_dtb" "$npu_pmic" pinctrl-0)" == "$pmic_pin_phandle" &&
+       "$pin_bank" == 0 && "$pin_number" == 3 && "$pin_function" == 0 && -n "$pin_config" && -z "$extra" &&
        "$(fdtget "$uboot_dtb" "$npu_regulator" regulator-name)" == vdd_npu &&
        "$(fdtget -t u "$uboot_dtb" "$npu_regulator" regulator-init-microvolt)" == 900000 ]] &&
-      fdtget "$uboot_dtb" "$npu_pmic" interrupt-parent >/dev/null &&
-      fdtget "$uboot_dtb" /pinctrl/gpio@fdd60000 gpio-controller >/dev/null &&
-      fdtget "$uboot_dtb" /pinctrl/f1-pmic/pmic-int rockchip,pins >/dev/null &&
+      fdtget "$uboot_dtb" "$pmic_gpio" gpio-controller >/dev/null &&
       fdtget "$uboot_dtb" "$npu_regulator" regulator-boot-on >/dev/null &&
       fdtget "$uboot_dtb" "$npu_regulator" regulator-always-on >/dev/null ||
       fail "Packed U-Boot FIT is missing the F1 NPU regulator configuration"

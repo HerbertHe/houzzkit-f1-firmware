@@ -42,6 +42,19 @@ def check_links():
                 require(any(entry.startswith("S ") for entry in entries), message)
 
 
+def check_uboot_fit_config(root):
+    uboot = root / "houzzkit-f1-bsp-k6199/u-boot"
+    fragment = uboot / "configs/houzzkit-ota.config"
+    lines = fragment.read_text().splitlines()
+    board = "rk3568-houzzkit-f1"
+    for symbol in ("CONFIG_DEFAULT_DEVICE_TREE", "CONFIG_OF_LIST"):
+        values = [line for line in lines if line.startswith(f"{symbol}=")]
+        require(values == [f'{symbol}="{board}"'],
+                f"{fragment.name}: {symbol} must explicitly select {board}")
+    require((uboot / "arch/arm/dts" / f"{board}.dts").is_file(),
+            f"{fragment.name}: missing source for {board}.dtb")
+
+
 def check_bsp_geometry():
     parameter = (CHIP / TEMPLATE).read_text()
     match = re.search(r"^CMDLINE: mtdparts=[^:\n]+:(.+)$", parameter, flags=re.M)
@@ -145,6 +158,7 @@ def main():
     args = parser.parse_args()
     try:
         check_links()
+        check_uboot_fit_config(ROOT)
         check_bsp_geometry()
         if args.ota_dir:
             check_ota_assets(args.ota_dir)

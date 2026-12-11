@@ -280,26 +280,23 @@
 	status = "okay";
 };
 
-/* Keep the NPU out of probe and PM-domain transitions on this board. */
 &power {
-	power-domain@RK3568_PD_NPU {
-		status = "disabled";
-	};
+	npu-supply = <&vdd_npu>;
 };
 
 &rknpu {
 	rknpu-supply = <&vdd_npu>;
-	status = "disabled";
+	status = "okay";
 };
 
 &rknpu_mmu {
-	status = "disabled";
+	status = "okay";
 };
 
 &bus_npu {
 	bus-supply = <&vdd_logic>;
 	pvtm-supply = <&vdd_cpu>;
-	status = "disabled";
+	status = "okay";
 };
 
 &vdpu {
@@ -740,7 +737,8 @@
 			vdd_npu: DCDC_REG4 {
 				regulator-always-on;
 				regulator-boot-on;
-				regulator-min-microvolt = <500000>;
+				/* Start at 900 mV so the NPU domain can leave idle. */
+				regulator-min-microvolt = <900000>;
 				regulator-max-microvolt = <1350000>;
 				regulator-init-microvolt = <900000>;
 				regulator-ramp-delay = <6001>;

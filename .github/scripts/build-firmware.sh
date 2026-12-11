@@ -568,8 +568,10 @@ PY_MISC_SEED
     dtb_size=$(fdtget -t u "$uboot_fit" /images/fdt data-size)
     [[ "$dtb_position" =~ ^[0-9]+$ && "$dtb_size" =~ ^[1-9][0-9]*$ ]] ||
       fail "Invalid U-Boot FIT DTB extent"
-    ((dtb_position + dtb_size <= $(stat -c %s "$uboot_fit"))) ||
-      fail "U-Boot FIT device tree exceeds the image"
+    # Rockchip's package directory contains links to the built images.
+    uboot_fit_bytes=$(stat -Lc %s "$uboot_fit")
+    ((dtb_position + dtb_size <= uboot_fit_bytes)) ||
+      fail "U-Boot FIT DTB extent (offset=$dtb_position, size=$dtb_size) exceeds the $uboot_fit_bytes-byte image"
     dd if="$uboot_fit" of="$uboot_dtb" bs=1 skip="$dtb_position" count="$dtb_size" status=none
     npu_pmic=/i2c@fdd40000/pmic@20
     npu_regulator="$npu_pmic/regulators/DCDC_REG4"

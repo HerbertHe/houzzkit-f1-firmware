@@ -280,23 +280,26 @@
 	status = "okay";
 };
 
+/* Keep the NPU out of probe and PM-domain transitions on this board. */
 &power {
-	npu-supply = <&vdd_npu>;
+	power-domain@RK3568_PD_NPU {
+		status = "disabled";
+	};
 };
 
 &rknpu {
 	rknpu-supply = <&vdd_npu>;
-	status = "okay";
+	status = "disabled";
 };
 
 &rknpu_mmu {
-	status = "okay";
+	status = "disabled";
 };
 
 &bus_npu {
 	bus-supply = <&vdd_logic>;
 	pvtm-supply = <&vdd_cpu>;
-	status = "okay";
+	status = "disabled";
 };
 
 &vdpu {

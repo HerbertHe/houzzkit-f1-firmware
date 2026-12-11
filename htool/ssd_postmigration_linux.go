@@ -315,8 +315,13 @@ func returnSSDStores(ctx context.Context, state ssdMigration, update func(string
 	if err := checkSSDStores(ctx, state, mounts); err != nil {
 		return err
 	}
-	if _, err := checkSSDLowerMounts(ctx); err != nil {
+	emmc, err := checkSSDLowerMounts(ctx)
+	if err != nil {
 		return err
+	}
+	source, err := uniqueSSDMount(mounts, ssdTarget)
+	if err != nil || source.ID == "" {
+		return errors.New("无法唯一确认 SSD 数据源挂载")
 	}
 	if _, _, err := checkSSDReturnSpace(ctx, state); err != nil {
 		return err
@@ -331,12 +336,9 @@ func returnSSDStores(ctx context.Context, state ssdMigration, update func(string
 			}
 		}
 		update("正在迁回并校验 " + name)
-		if err := syncSSDStore(ctx, name, state.source(name), filepath.Join(ssdLowerData, name)); err != nil {
+		if err := syncSSDStore(ctx, name, state.source(name), filepath.Join(ssdLowerData, name), source, emmc); err != nil {
 			return err
 		}
-	}
-	if err := ssdCommand(ctx, "", "/usr/bin/sync", "-f", ssdHostPath(ssdLowerData)); err != nil {
-		return err
 	}
 	actual, err := readSSDMounts(ctx)
 	if err != nil {
@@ -344,6 +346,10 @@ func returnSSDStores(ctx context.Context, state ssdMigration, update func(string
 	}
 	if err := checkSSDStores(ctx, state, actual); err != nil {
 		return err
+	}
+	current, err := checkSSDLowerMounts(ctx)
+	if err != nil || current.ID != emmc.ID {
+		return errors.New("复制期间 eMMC 挂载发生变化，已保留 SSD 数据")
 	}
 	if err := releaseSSDReturnReserve(); err != nil {
 		return err
@@ -363,6 +369,16 @@ func finalizeSSDReturn(ctx context.Context, state ssdMigration) error {
 	if err != nil {
 		return err
 	}
+	device := source.DevNumber
+	if source.Target == "" {
+		// The top-level SSD mount can vanish independently of its bind
+		// mounts. Only detach a bind matching the recorded boot session.
+		session, err := readSSDMountSession()
+		if err != nil {
+			return err
+		}
+		device = session.Device
+	}
 	for _, name := range ssdStoreNames {
 		current, err := uniqueSSDMount(mounts, ssdStorePath(name))
 		if err != nil {
@@ -371,7 +387,7 @@ func finalizeSSDReturn(ctx context.Context, state ssdMigration) error {
 		if current.Target == "" {
 			continue
 		}
-		if source.DevNumber == "" || current.DevNumber != source.DevNumber ||
+		if device == "" || current.DevNumber != device ||
 			current.FSType != "ext4" || current.FSRoot != state.expectedRoot(name) {
 			return errors.New("发现未知的容器存储挂载，请检查后重试")
 		}

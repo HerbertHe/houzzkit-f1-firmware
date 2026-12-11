@@ -4,7 +4,7 @@
 
 ## 2026-12-11
 
-- SSD 管理支持将最新 Docker 和 containerd 数据迁回 eMMC，并可在容器继续使用 SSD 时清理 eMMC 旧副本。回迁中断时保持 SSD 数据为准，核验并切换后保留 SSD 副本。回迁预检使用实际空闲空间和 inode，清理前核对运行进程的 SSD 挂载，并限制在原 eMMC 挂载内。
+- SSD 管理支持将最新 Docker 和 containerd 数据迁回 eMMC，并可在容器继续使用 SSD 时清理 eMMC 旧副本。回迁中断时保持 SSD 数据为准，核验并切换后保留 SSD 副本。回迁预检使用实际空闲空间和 inode，清理前核对运行进程的 SSD 挂载，并限制在原 eMMC 挂载内。双向迁移固定复制两端的挂载，复制超时会终止 rsync 子进程。
 
 - Ubuntu 和 Armbian 工作台支持将 Docker、containerd 和普通本地命名卷从 eMMC 迁到 NVMe SSD。提交前中断恢复 eMMC，提交后缺盘只暂停容器运行时。原盘重新可用时，后台重新挂载并启动容器运行时。目录式 OTA 保留迁移状态和升级前正在运行的容器清单，SSD 缺失不影响系统试启动确认。
 

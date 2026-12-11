@@ -367,6 +367,21 @@ func buildFactoryPlan(ctx context.Context, stateDir string) (factoryPlan, error)
 			}
 		}
 	}
+	// At reset boot the SSD service has not started. Include the old
+	// eMMC runtime directories, while leaving the external copy untouched.
+	state, err := readSSDMigration()
+	if err != nil {
+		return plan, err
+	}
+	if state.State == "active" &&
+		(coveringMount(ssdStorePath("docker"), mounts).Target == ssdStorePath("docker") ||
+			coveringMount(ssdStorePath("containerd"), mounts).Target == ssdStorePath("containerd")) {
+		verified, err := activeSSDMounts(mounts)
+		if err != nil {
+			return plan, err
+		}
+		mounts = slices.DeleteFunc(mounts, func(m resetMount) bool { return slices.Contains(verified, m) })
+	}
 	for _, path := range candidates {
 		if !resetPending(path) {
 			continue
@@ -375,7 +390,11 @@ func buildFactoryPlan(ctx context.Context, stateDir string) (factoryPlan, error)
 			return plan, err
 		}
 		plan.Paths = append(plan.Paths, path)
-		if coverage := manualFactoryBackup[path]; coverage != "" {
+		coverage := manualFactoryBackup[path]
+		if state.State == "active" && (path == ssdStorePath("docker") || path == ssdStorePath("containerd")) {
+			coverage = "恢复出厂清除 eMMC 副本及 SSD 绑定，保留 SSD 文件"
+		}
+		if coverage != "" {
 			if plan.ManualBackup == nil {
 				plan.ManualBackup = make(map[string]string)
 			}

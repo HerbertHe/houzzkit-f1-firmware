@@ -271,7 +271,7 @@ func repairFromUpload(disk directoryDisk, next recoveryNextFile, status func(str
 		return err
 	}
 	status("正在部署")
-	return promoteDirectory(disk, f, current, installed, candidate, m.Version, sha256.Sum256(raw), id, nil, nil, nil)
+	return promoteDirectory(disk, f, current, installed, candidate, m.Version, sha256.Sum256(raw), id, nil, nil, nil, nil)
 }
 
 // The previous OS may never have reached its normal cleanup service.

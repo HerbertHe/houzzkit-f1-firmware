@@ -6,6 +6,8 @@ After=htool-maintenance.socket docker.service htool-restore-recovery.service hto
 [Service]
 Sockets=htool-maintenance.socket
 ExecStart=/usr/local/bin/htoold maintenance
+Restart=on-failure
+RestartSec=3s
 StateDirectory=htool-maintenance
 StateDirectoryMode=0700
 UMask=0077

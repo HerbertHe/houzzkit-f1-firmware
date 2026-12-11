@@ -322,6 +322,29 @@ devices:
           <h2><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#container"></use></svg>容器数据位置</h2>
           <dl id="ssd-runtime" class="hardware-rows ssd-runtime"></dl>
         </article>
+        <article class="account">
+          <h2><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#container"></use></svg>Docker 数据迁移</h2>
+          <p id="ssd-migration-status" class="note" role="status"></p>
+          <dl id="ssd-migration-plan" class="hardware-rows ssd-runtime" hidden></dl>
+          <p id="ssd-migration-feedback" class="note" role="status" hidden></p>
+          <footer class="storage-footer">
+            <button id="ssd-migration-preview" type="button" class="action-button storage-action" hidden>
+              <svg class="action-icon" aria-hidden="true"><use href="/icons.svg#list-checks"></use></svg>预览迁移
+            </button>
+            <button id="ssd-migration-return" type="button" class="action-button storage-action" hidden>
+              <svg class="action-icon" aria-hidden="true"><use href="/icons.svg#hard-drive"></use></svg>预览迁回 eMMC
+            </button>
+            <button id="ssd-migration-cleanup" type="button" class="action-button storage-action" hidden>
+              <svg class="action-icon" aria-hidden="true"><use href="/icons.svg#x"></use></svg>预览清理旧副本
+            </button>
+            <button id="ssd-migration-start" type="button" class="action-button storage-action" hidden>
+              <svg class="action-icon" aria-hidden="true"><use href="/icons.svg#hard-drive"></use></svg><span id="ssd-migration-confirm-label">确认并迁移</span>
+            </button>
+            <button id="ssd-migration-retry" type="button" class="action-button storage-action" hidden>
+              <svg class="action-icon" aria-hidden="true"><use href="/icons.svg#refresh-cw"></use></svg>重试容器服务
+            </button>
+          </footer>
+        </article>
       </section>
       <section data-route="/apps" hidden>
         <div class="page-heading">

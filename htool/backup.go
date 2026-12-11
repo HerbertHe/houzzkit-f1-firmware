@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -243,7 +244,7 @@ func backupInventory(ctx context.Context, profile string) (portable.Manifest, []
 	for i := range sources {
 		source := &sources[i]
 		if source.Status == "ready" && source.path != "" {
-			if err := maintenancePathMount(source.path, mounts); err != nil {
+			if err := backupStorageMount(ctx, source.path, mounts); err != nil {
 				source.Status, source.Note = "unavailable", err.Error()
 			}
 		}
@@ -643,7 +644,7 @@ func writeBackup(ctx context.Context, stateDir string, dst io.Writer, m portable
 		}
 		for i, source := range sources {
 			if source.Status == "ready" && source.path != "" {
-				if err := maintenancePathMount(source.path, mounts); err != nil {
+				if err := backupStorageMount(ctx, source.path, mounts); err != nil {
 					return false, fmt.Errorf("%s: %w", source.Name, err), nil
 				}
 				metadata, err := readDirectoryMetadata(source.path)
@@ -669,4 +670,29 @@ func writeBackup(ctx context.Context, stateDir string, dst io.Writer, m portable
 		}
 	}
 	return writer.HasIssues(), writer.Close(), nil
+}
+
+func backupStorageMount(ctx context.Context, path string, mounts []resetMount) error {
+	original := maintenancePathMount(path, mounts)
+	if original == nil || !managedDockerVolume(path) {
+		return original
+	}
+	verified, err := activeSSDMounts(mounts)
+	if err != nil {
+		return err
+	}
+	active := coveringMount(path, mounts)
+	if !slices.Contains(verified, active) {
+		return original
+	}
+	current, err := readResetMounts(ctx)
+	if err != nil || coveringMount(path, current) != active {
+		return errors.New("维护服务未看到活动 SSD 卷")
+	}
+	for _, mount := range mounts {
+		if mount.Target != "" && mountedUnder(mount.Target, path) {
+			return fmt.Errorf("备份卷包含独立挂载：%s", mount.Target)
+		}
+	}
+	return nil
 }

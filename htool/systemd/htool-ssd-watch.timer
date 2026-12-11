@@ -1,0 +1,9 @@
+[Unit]
+Description=Monitor the optional Docker SSD mount
+
+[Timer]
+OnCalendar=*-*-* *:*:00/20
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target

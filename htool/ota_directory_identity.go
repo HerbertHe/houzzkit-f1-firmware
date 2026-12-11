@@ -27,6 +27,9 @@ func prepareDirectoryIdentity(value, previous string) error {
 	}
 	oldEtc := filepath.Join(oldRoot, "etc")
 	root := filepath.Join(deployments, ".candidate-"+value)
+	if err := checkSSDDeploymentSupport(root); err != nil {
+		return err
+	}
 	etc := filepath.Join(root, "etc")
 	resolved, err := filepath.EvalSymlinks(etc)
 	if err != nil || resolved != etc {

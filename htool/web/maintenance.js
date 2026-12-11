@@ -570,7 +570,7 @@ function authorizeMaintenance(description) {
       const list = byId("storage-tasks");
       list.replaceChildren();
       const states = {ready:"可预览", queued:"等待", running:"正在执行", transferring:"正在传输", complete:"完成", "committed-warning":"数据已写入，服务待检查", "backup-warning":"归档已导出，服务待检查", discarded:"已清理", partial:"部分完成", failed:"失败", interrupted:"中断"};
-      const types = {"ssd-setup": "SSD 管理", backup:"备份", upload:"归档上传", restore:"还原"};
+      const types = {"ssd-setup": "SSD 管理", "ssd-migration": "Docker 数据迁移", backup:"备份", upload:"归档上传", restore:"还原"};
       for (const task of tasks) {
         const row = textEntry(list, (types[task.kind] || task.kind) + " · " + (states[task.state] || task.state) +
           " · " + task.id + (task.detail ? " · " + task.detail : ""));

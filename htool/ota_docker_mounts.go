@@ -30,13 +30,17 @@ func checkDockerOTAMounts(ctx context.Context) error {
 	if err != nil || userdata.Target != "/userdata" {
 		return errors.New("OTA 无法确认 Docker 数据所在的 eMMC userdata 挂载")
 	}
+	ssdMounts, err := activeSSDMounts(mounts)
+	if err != nil {
+		return err
+	}
 	result, err := docker(ctx, "ps", "-aq")
 	if err != nil {
 		return errors.New("OTA 无法列出容器")
 	}
 	var blockers []error
 	check := func(name, path string, writable, runtimeFiles bool) {
-		if err := verifyOTADockerPath(path, writable, runtimeFiles, userdata, mounts); err != nil {
+		if err := verifyOTADockerPath(path, writable, runtimeFiles, userdata, mounts, ssdMounts...); err != nil {
 			blockers = append(blockers, fmt.Errorf("%s 的 %q：%w", name, path, err))
 		}
 	}
@@ -82,7 +86,7 @@ func checkDockerOTAMounts(ctx context.Context) error {
 	return errors.Join(blockers...)
 }
 
-func verifyOTADockerPath(path string, writable, runtimeFiles bool, userdata resetMount, mounts []resetMount) error {
+func verifyOTADockerPath(path string, writable, runtimeFiles bool, userdata resetMount, mounts []resetMount, ssdMounts ...resetMount) error {
 	if !rooted(path) {
 		return errors.New("宿主路径不明确")
 	}
@@ -99,7 +103,7 @@ func verifyOTADockerPath(path string, writable, runtimeFiles bool, userdata rese
 		return errors.New("无法定位宿主路径")
 	}
 	mount := coveringMount(resolved, mounts)
-	if mount == userdata && mountedUnder(resolved, userdata.Target) {
+	if slices.Contains(ssdMounts, mount) || mount == userdata && mountedUnder(resolved, userdata.Target) {
 		return nil
 	}
 	if runtimeFiles && (mount.Fstype == "devtmpfs" && mountedUnder(resolved, "/dev") ||

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -29,17 +30,18 @@ const sharedControlDir = "/userdata/.houzzkit-ota-control"
 const otaReserveBytes = 512 << 20
 
 type deviceTask struct {
-	Control    otarecovery.BootRecord `json:"control"`
-	Installed  fwcheck.Metadata       `json:"installed"`
-	Candidate  fwcheck.Metadata       `json:"candidate"`
-	State      otarecovery.State      `json:"state"`
-	Partitions deviceLayout           `json:"partitions"`
-	Completed  bool                   `json:"completed,omitempty"`
-	Result     string                 `json:"result,omitempty"`
-	Management []managementAddress    `json:"management,omitempty"`
-	Network    *managementNetwork     `json:"network,omitempty"`
-	PanelBytes uint64                 `json:"panel_bytes,omitempty"`
-	WebRepair  bool                   `json:"web_repair,omitempty"`
+	Control       otarecovery.BootRecord `json:"control"`
+	Installed     fwcheck.Metadata       `json:"installed"`
+	Candidate     fwcheck.Metadata       `json:"candidate"`
+	State         otarecovery.State      `json:"state"`
+	Partitions    deviceLayout           `json:"partitions"`
+	Completed     bool                   `json:"completed,omitempty"`
+	Result        string                 `json:"result,omitempty"`
+	Management    []managementAddress    `json:"management,omitempty"`
+	Network       *managementNetwork     `json:"network,omitempty"`
+	SSDContainers []string               `json:"ssd_containers,omitempty"`
+	PanelBytes    uint64                 `json:"panel_bytes,omitempty"`
+	WebRepair     bool                   `json:"web_repair,omitempty"`
 }
 
 const otaTask = sharedControlDir + "/task.json"
@@ -309,7 +311,7 @@ func otaHealth(ctx context.Context) error {
 	// Checking configuration and mounts leaves the two production stores
 	// closed. Starting either engine here could change shared metadata.
 	for _, component := range []string{"docker", "containerd"} {
-		out, err := exec.CommandContext(ctx, "/usr/local/libexec/houzzkit-containerd", "--check-userdata", component).CombinedOutput()
+		out, err := exec.CommandContext(ctx, "/usr/local/bin/htoold", "ssd-check-runtime", component).CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("OTA %s storage check failed: %w: %s", component, err, strings.TrimSpace(string(out)))
 		}
@@ -436,9 +438,25 @@ func confirmDevice() error {
 		return err
 	}
 	if _, err := os.Lstat(otaTask); err == nil {
-		// The confirmed control record is durable and the device remains
-		// able to restart the units on any subsequent boot.
-		if err := exec.CommandContext(ctx, "/usr/bin/systemctl", "--no-block", "start", "containerd.service", "docker.service").Run(); err != nil {
+		var task deviceTask
+		if err := readTrustedJSON(otaTask, true, &task); err != nil {
+			return err
+		}
+		if task.Completed && task.Result != "handoff-interrupted" && len(task.SSDContainers) != 0 {
+			raw, err := json.Marshal(task.SSDContainers)
+			if err != nil {
+				return err
+			}
+			cmd := exec.CommandContext(ctx, "/usr/local/bin/htoold", "ssd-ota-runtime", "restore")
+			cmd.Stdin = bytes.NewReader(raw)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				return fmt.Errorf("cannot persist SSD container recovery: %w: %s", err, out)
+			}
+		}
+		// Queue the resume unit explicitly. Docker may already have started
+		// after the boot-control commit, before the recovery list was saved.
+		if err := exec.CommandContext(ctx, "/usr/bin/systemctl", "--no-block", "start",
+			"containerd.service", "docker.socket", "docker.service", "htool-ssd-resume.service").Run(); err != nil {
 			return fmt.Errorf("failed to queue confirmed container runtime startup: %w", err)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {

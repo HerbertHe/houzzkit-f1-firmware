@@ -148,7 +148,7 @@ func (m *maintenance) recover() error {
 	for i, job := range jobs {
 		switch job.State {
 		case "running", "transferring", "queued":
-			if job.Kind == "ssd-setup" {
+			if job.Kind == "ssd-setup" || job.Kind == "ssd-migration" {
 				job.State, job.Detail = "interrupted", "SSD 操作中断，请在 SSD 管理页核对状态后继续。"
 				if err := m.save(job); err != nil {
 					return err
@@ -254,6 +254,8 @@ func (m *maintenance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
+	case ssdMigrationURL, ssdMigrationURL + "/operate":
+		m.handleSSDMigration(w, r, owner)
 	case ssdSetupURL:
 		m.setupSSD(w, r)
 	case ssdInventoryURL:
@@ -674,8 +676,13 @@ func runMaintenance(listener net.Listener) error {
 	}
 	err = m.recover()
 	if err == nil {
-		if resumeErr := resumeApplications(m.dir); resumeErr != nil {
-			log.Printf("maintenance: resume services: %v", resumeErr)
+		if recoveryErr := recoverSSDMigration(); recoveryErr != nil {
+			log.Printf("maintenance: recover SSD migration: %v", recoveryErr)
+		}
+		if state, _ := readSSDMigration(); state.State != "active" {
+			if resumeErr := resumeApplications(m.dir); resumeErr != nil {
+				log.Printf("maintenance: resume services: %v", resumeErr)
+			}
 		}
 	}
 	unlock()

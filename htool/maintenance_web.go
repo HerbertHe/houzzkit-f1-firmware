@@ -19,6 +19,8 @@ type maintenanceRoute struct {
 }
 
 var maintenanceRoutes = map[string]maintenanceRoute{
+	ssdMigrationURL:                     {method: "GET", transfer: true},
+	ssdMigrationURL + "/operate":        {method: "POST", password: true, transfer: true},
 	ssdSetupURL:                         {method: "POST", password: true, transfer: true},
 	ssdInventoryURL:                     {method: "GET"},
 	"/api/v1/storage/removable":         {method: "GET"},

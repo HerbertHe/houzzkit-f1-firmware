@@ -1,7 +1,7 @@
 [Unit]
 Description=Activate restored 1Panel after Houzzkit OTA confirmation
 RequiresMountsFor=/userdata
-After=htool-ota-confirm.service docker.service
+After=htool-ota-confirm.service docker.service htool-ssd-resume.service
 ConditionPathExists=/etc/htool/ota-panel.json
 
 [Service]

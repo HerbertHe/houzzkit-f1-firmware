@@ -51,11 +51,12 @@ type ssdDisk struct {
 }
 
 type ssdSnapshot struct {
-	Setup          ssdSetupView `json:"setup"`
-	Disks          []ssdDisk    `json:"disks"`
-	MountsKnown    bool         `json:"mounts_known"`
-	DockerRoot     string       `json:"docker_root"`
-	ContainerdRoot string       `json:"containerd_root"`
+	Migration      ssdMigrationView `json:"migration"`
+	Setup          ssdSetupView     `json:"setup"`
+	Disks          []ssdDisk        `json:"disks"`
+	MountsKnown    bool             `json:"mounts_known"`
+	DockerRoot     string           `json:"docker_root"`
+	ContainerdRoot string           `json:"containerd_root"`
 }
 
 func isSSDDisk(block removableBlock) bool {
@@ -107,7 +108,11 @@ func readSSDBlocks(ctx context.Context) ([]removableBlock, error) {
 }
 
 func readSSDMounts(ctx context.Context) ([]ssdMount, error) {
-	raw, err := exec.CommandContext(ctx, "/usr/bin/findmnt", "--task", "1", "--json", "--list",
+	return readSSDProcessMounts(ctx, "1")
+}
+
+func readSSDProcessMounts(ctx context.Context, pid string) ([]ssdMount, error) {
+	raw, err := exec.CommandContext(ctx, "/usr/bin/findmnt", "--task", pid, "--json", "--list",
 		"--output", "TARGET,SOURCE,MAJ:MIN,ID,FSTYPE,FSROOT,VFS-OPTIONS,FS-OPTIONS").Output()
 	if err != nil {
 		return nil, err
@@ -242,5 +247,6 @@ func (m *maintenance) serveSSDInventory(w http.ResponseWriter, r *http.Request) 
 	m.mu.Lock()
 	setup.Working = m.ssdWorking
 	m.mu.Unlock()
-	maintenanceJSON(w, ssdSnapshot{Disks: disks, Setup: setup, MountsKnown: mountsKnown, DockerRoot: <-dockerResult, ContainerdRoot: containerd})
+	migration := m.ssdMigrationStatus(ctx, setup)
+	maintenanceJSON(w, ssdSnapshot{Disks: disks, Setup: setup, Migration: migration, MountsKnown: mountsKnown, DockerRoot: <-dockerResult, ContainerdRoot: containerd})
 }

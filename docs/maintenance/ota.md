@@ -45,3 +45,9 @@ Ubuntu 和 Armbian 的首发固件都采用 `rockchip-gpt-directory-ota-v2`。�
 | Recovery 与备份 | 验证 USB Loader 救援与恢复出厂后保留当前部署，并重新进入首启 |
 
 开发机只做源码检查、单测及交叉编译。Rockchip USB 工具实际写盘和 U-Boot 看门狗交接需由两种成品在 F1 上验证。
+
+## 已将 Docker 迁到 SSD
+
+在线更新保留 eMMC 上的 SSD 绑定信息与 Docker 存储切换记录。更新预检需要原 SSD 已挂载、Docker 正常运行，才能检查现有容器与挂载。试启动阶段以 eMMC 系统健康为准，缺盘时 Docker 和 containerd 保持暂停，系统仍可确认更新，SSH 和工作台也可访问。OTA 会记录重启前正在运行的普通容器。确认升级或回滚后，等 Docker 在已验证的 SSD 上启动，再恢复这些容器。确认时缺盘会保留待恢复清单，接回后继续。
+
+已切换到 SSD 的设备只可更新到支持此布局的固件。使用网页 Recovery 时也应使用支持 SSD 迁移的 Recovery。早期 USB 固件内置的独立 Recovery 会随设备保留，目录式 OTA 无法更新其中的保护逻辑。

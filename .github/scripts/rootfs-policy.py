@@ -37,6 +37,7 @@ REQUIRED_UNIT_LINKS = {
     "docker.service.requires/htool-factory-reset.service": "htool-factory-reset.service",
     "containerd.service.requires/htool-factory-reset.service": "htool-factory-reset.service",
     "timers.target.wants/htool-ssd.timer": "htool-ssd.timer",
+    "timers.target.wants/htool-ssd-watch.timer": "htool-ssd-watch.timer",
     "multi-user.target.wants/htool-restore-recovery.service": "htool-restore-recovery.service",
     "docker.service.requires/htool-restore-recovery.service": "htool-restore-recovery.service",
 }
@@ -50,6 +51,15 @@ UNITS = {
     "/usr/lib/systemd/system/htool-ssd.service": (
         "After=local-fs.target htool-factory-reset.service multi-user.target",
         "ExecStart=/usr/local/bin/htoold mount-ssd", "TimeoutStartSec=24s",
+    ),
+    "/usr/lib/systemd/system/htool-ssd-watch.timer": (
+        "OnCalendar=*-*-* *:*:00/20", "WantedBy=timers.target",
+    ),
+    "/usr/lib/systemd/system/htool-ssd-watch.service": (
+        "After=multi-user.target", "Before=htool-ssd.service", "ExecStart=/usr/local/bin/htoold watch-ssd-runtime",
+    ),
+    "/usr/lib/systemd/system/htool-ssd-resume.service": (
+        "After=docker.service", "ExecStart=/usr/local/bin/htoold resume-ssd-runtime",
     ),
     "/usr/lib/systemd/system/htool-ota-prune.timer": ("OnUnitActiveSec=1h",),
     "/usr/lib/systemd/system/htool-ota-prune.service": (
@@ -287,7 +297,7 @@ def verify_optional_ssd_startup(root):
         "htool-factory-reset.service", "systemd-networkd.service",
         "docker.service", "docker.socket", "containerd.service",
     )
-    optional = {"htool-ssd.service", "mnt-ssd.mount", "mnt-ssd.automount"}
+    optional = {"htool-ssd.service", "htool-ssd-watch.service", "mnt-ssd.mount", "mnt-ssd.automount"}
     for directory in (root / "etc/systemd/system", root / "usr/lib/systemd/system"):
         for name in optional:
             if any(directory.glob(f"*.wants/{name}")) or any(directory.glob(f"*.requires/{name}")):

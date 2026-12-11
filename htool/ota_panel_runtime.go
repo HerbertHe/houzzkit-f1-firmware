@@ -85,6 +85,19 @@ func activateOTAPanel() (resultErr error) {
 	if _, err := os.Lstat(panelRootMarker); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
+	migration, err := readSSDMigration()
+	if err != nil {
+		return err
+	}
+	if migration.State == "active" {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		if exec.CommandContext(ctx, "/usr/bin/systemctl", "is-active", "--quiet", "docker.service").Run() != nil {
+			// Keep the hold and marker. SSD runtime resume queues this
+			// unit again once Docker is available.
+			return nil
+		}
+	}
 	if _, err := panelOwnedFile(panelRootMarker, 4096); err != nil {
 		return err
 	}

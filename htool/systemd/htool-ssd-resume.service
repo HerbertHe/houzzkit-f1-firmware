@@ -1,0 +1,10 @@
+[Unit]
+Description=Resume Houzzkit applications after a Docker storage migration
+After=docker.service
+ConditionPathExists=/userdata/.houzzkit-identity/ssd-runtime.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/htoold resume-ssd-runtime
+TimeoutStartSec=6min
+NoNewPrivileges=yes

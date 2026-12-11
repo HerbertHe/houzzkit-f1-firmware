@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -558,6 +559,14 @@ func directoryInstall(installed fwcheck.Metadata, version string) (result error)
 		candidate.Flavor != m.Flavor || candidate.Board != m.Board {
 		return errors.New("staged directory deployment identity changed")
 	}
+	raw, err := exec.CommandContext(ctx, "/usr/local/bin/htoold", "ssd-ota-runtime", "snapshot").Output()
+	var running []string
+	if err != nil {
+		return fmt.Errorf("无法记录 OTA 前运行的 SSD 容器: %w", err)
+	}
+	if err := json.Unmarshal(raw, &running); err != nil {
+		return fmt.Errorf("SSD 容器恢复清单无效: %w", err)
+	}
 	cmd := exec.CommandContext(ctx, "/usr/local/bin/htoold", "prepare-directory-ota", strconv.FormatUint(id, 10))
 	cmd.Env = append(os.Environ(), "HTOOL_OTA_PANEL_BUDGET="+strconv.FormatUint(panelBytes, 10))
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
@@ -565,17 +574,21 @@ func directoryInstall(installed fwcheck.Metadata, version string) (result error)
 		// A partial replay is not an installable candidate; download can reuse the archives.
 		return errors.Join(err, invalidateReady(), removeCandidateDirectories(disk, id, true))
 	}
-	return promoteDirectory(disk, f, current, installed, candidate, m.Version, digest, id, management, &network,
+	return promoteDirectory(disk, f, current, installed, candidate, m.Version, digest, id, management, &network, running,
 		func() error { return exec.CommandContext(ctx, "/usr/bin/systemctl", "--no-block", "reboot").Run() })
 }
 
 func promoteDirectory(disk directoryDisk, f *os.File, current otarecovery.BootRecord, installed, candidate fwcheck.Metadata,
-	version string, digest [32]byte, id uint64, management []managementAddress, network *managementNetwork, restart func() error) (result error) {
+	version string, digest [32]byte, id uint64, management []managementAddress, network *managementNetwork, running []string, restart func() error) (result error) {
 	newRoot := stagedDirectory(physicalRoot, id)
 	ready := otarecovery.BootRecord{Generation: current.Generation + 1, Phase: otarecovery.BootReady,
 		ConfirmedSequence: current.ConfirmedSequence, TrialSequence: id, ManifestSHA256: digest}
 	task := deviceTask{Control: ready, Installed: installed, Candidate: candidate, Management: management,
-		Network: network, State: otarecovery.State{Phase: otarecovery.Ready}, WebRepair: restart == nil}
+		Network: network, SSDContainers: running, State: otarecovery.State{Phase: otarecovery.Ready}, WebRepair: restart == nil}
+	raw, err := json.Marshal(task)
+	if err != nil || len(raw) > otabundle.MaxManifest-1024 {
+		return errors.New("OTA recovery record exceeds the supported size")
+	}
 	if err := writeDeviceJSON(otaTask, task); err != nil {
 		return err
 	}

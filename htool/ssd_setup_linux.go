@@ -165,7 +165,16 @@ func lockSSDMount() (func(), error) {
 }
 
 func applySSDAction(ctx context.Context, action, id string) error {
+	var interruptedMigration bool
 	if action == "forget" {
+		state, err := readSSDMigration()
+		if err != nil {
+			return err
+		}
+		interruptedMigration = (state.State == "interrupted" || state.State == "returned") && !state.Recovery
+		if state.State != "" && !interruptedMigration {
+			return errors.New("当前 SSD 正在使用或容器尚未恢复，保留绑定以供数据恢复")
+		}
 		unlock, err := lockSSDMount()
 		if err != nil {
 			return err
@@ -194,6 +203,16 @@ func applySSDAction(ctx context.Context, action, id string) error {
 		return errors.New("/mnt/ssd 已有挂载，未执行操作")
 	}
 	if action == "forget" {
+		if interruptedMigration {
+			// eMMC is authoritative again. Drop only the uncommitted
+			// record, leaving any staged files on the disconnected SSD.
+			if err := os.Remove(ssdMigrationState); err != nil {
+				return err
+			}
+			if err := syncDirectory(filepath.Dir(ssdMigrationState)); err != nil {
+				return err
+			}
+		}
 		if binding.Disk == "" {
 			return nil
 		}
@@ -421,6 +440,17 @@ func mountConfiguredSSD() error {
 		return err
 	}
 	defer unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
+	defer cancel()
+	state, err := readSSDMigration()
+	if err != nil {
+		return err
+	}
+	if state.State == "returned" {
+		if err := finalizeSSDReturn(ctx, state); err != nil {
+			return err
+		}
+	}
 	binding, err := readSSDBinding(ssdBindingPath())
 	if errors.Is(err, os.ErrNotExist) || (err == nil && binding.Pending) {
 		return nil
@@ -428,8 +458,6 @@ func mountConfiguredSSD() error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
-	defer cancel()
 	part, seq, err := waitForBoundSSD(ctx, binding)
 	if errors.Is(err, errSSDBoundPartitionMissing) {
 		log.Printf("optional SSD mount skipped: %v", err)
@@ -452,7 +480,7 @@ func mountConfiguredSSD() error {
 	}
 	if mount, ok := ssdTargetMount(mounts); ok {
 		if ssdMountMatches(mount, part) {
-			return nil
+			return mountSSDStores(ctx)
 		}
 		return errors.New("/mnt/ssd 已有其他挂载或挂载为只读")
 	}
@@ -485,5 +513,5 @@ func mountConfiguredSSD() error {
 		return err
 	}
 	log.Printf("SSD UUID=%s mounted on %s", binding.UUID, ssdTarget)
-	return nil
+	return mountSSDStores(ctx)
 }

@@ -251,6 +251,37 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) == 2 && os.Args[1] == "ssd-runtime-allowed" {
+		if err := ssdRuntimeAllowed(); err != nil {
+			log.Print(err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) == 3 && (os.Args[1] == "ssd-prepare-runtime" || os.Args[1] == "ssd-check-runtime") {
+		if err := ssdPrepareRuntime(os.Args[2], os.Args[1] == "ssd-check-runtime"); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) == 3 && os.Args[1] == "ssd-ota-runtime" {
+		if err := ssdOTARuntime(os.Args[2]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "watch-ssd-runtime" {
+		if err := watchSSDRuntime(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "resume-ssd-runtime" {
+		if err := resumeSSDMigrationApplications(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "mount-ssd" {
 		if err := mountConfiguredSSD(); err != nil {
 			log.Fatal(err)

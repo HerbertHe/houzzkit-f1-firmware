@@ -82,5 +82,5 @@ run_apt() {
 }
 
 run_apt update update
-run_apt install install -y --no-install-recommends docker-compose-v2 zstd wpasupplicant curl bluez udisks2 ntfs-3g fdisk e2fsprogs
+run_apt install install -y --no-install-recommends docker-compose-v2 zstd wpasupplicant curl bluez udisks2 ntfs-3g fdisk e2fsprogs rsync
 chroot "$rootfs" /usr/bin/docker compose version

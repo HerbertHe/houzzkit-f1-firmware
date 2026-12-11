@@ -1,0 +1,11 @@
+[Unit]
+Description=Pause container services if the migrated SSD is lost
+ConditionPathExists=/userdata/.houzzkit-identity/ssd-runtime.json
+After=multi-user.target
+Before=htool-ssd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/htoold watch-ssd-runtime
+TimeoutStartSec=6s
+NoNewPrivileges=yes

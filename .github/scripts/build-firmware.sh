@@ -260,7 +260,7 @@ sudo bash "$PWD/htool/install-rootfs.sh" "$rootfs_tree" \
   "$RUNNER_TEMP/htoold-arm64" "$RUNNER_TEMP/htoold-pam-arm64" fresh "$RUNNER_TEMP/htool-ota-arm64" "$storage_profile"
 
 # Verify runtime dependencies before sealing either rootfs.
-for executable in docker dockerd containerd findmnt lsblk getfacl ip ss python3 resolvectl udisksctl udevadm mount bluetoothctl zstd tar df du; do
+for executable in docker dockerd containerd ctr rsync sync findmnt lsblk getfacl ip ss python3 resolvectl udisksctl udevadm mount bluetoothctl zstd tar df du; do
   [[ -x "$rootfs_tree/usr/bin/$executable" ]] ||
     fail "Missing executable in $flavor rootfs: /usr/bin/$executable"
 done
@@ -310,9 +310,15 @@ Requires=htool-userdata-identity.service
 After=htool-userdata-identity.service
 
 [Service]
-ExecStartPre=/usr/local/libexec/houzzkit-containerd --prepare-userdata $service
+ExecCondition=/usr/local/bin/htoold ssd-runtime-allowed
+ExecStartPre=/usr/local/bin/htoold ssd-prepare-runtime $service
 EOF
   done
+  sudo tee -a "$rootfs_tree/usr/lib/systemd/system/docker.service.d/20-houzzkit-userdata.conf" >/dev/null <<'EOF'
+
+[Service]
+ExecStartPost=-/usr/bin/systemctl --no-block start htool-ssd-resume.service
+EOF
   sudo tee -a "$rootfs_tree/usr/lib/systemd/system/containerd.service.d/20-houzzkit-userdata.conf" >/dev/null <<'EOF'
 
 [Service]

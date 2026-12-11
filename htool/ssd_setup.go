@@ -236,13 +236,16 @@ func ssdTargetMount(mounts []ssdMount) (ssdMount, bool) {
 	return target, target.Target != ""
 }
 
-func ssdMountMatches(mount ssdMount, part removableBlock) bool {
+func ssdMountWritable(mount ssdMount) bool {
 	vfs := strings.Split(mount.VFSOptions, ",")
-	fs := strings.Split(mount.FSOptions, ",")
+	return slices.Contains(vfs, "rw") && slices.Contains(strings.Split(mount.FSOptions, ","), "rw") &&
+		slices.Contains(vfs, "nodev") && slices.Contains(vfs, "nosuid")
+}
+
+func ssdMountMatches(mount ssdMount, part removableBlock) bool {
 	return mount.Target == ssdTarget && mount.FSRoot == "/" &&
 		mount.DevNumber == part.DevNumber && part.DevNumber != "" && mount.FSType == "ext4" &&
-		slices.Contains(vfs, "rw") && slices.Contains(fs, "rw") &&
-		slices.Contains(vfs, "nodev") && slices.Contains(vfs, "nosuid")
+		ssdMountWritable(mount)
 }
 
 func getSSDSetupView(blocks []removableBlock, mounts []ssdMount, known bool) ssdSetupView {

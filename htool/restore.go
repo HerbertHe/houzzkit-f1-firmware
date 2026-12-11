@@ -104,6 +104,12 @@ func findRestorePlan(ctx context.Context, report portable.Report) restorePlan {
 		case "zigbee":
 			o.Reason = "固件固定使用 /dev/ttyUSB0，旧设备映射无需还原"
 		case "volume":
+			state, err := readSSDMigration()
+			if err != nil || state.State == "active" {
+				o.Action = "recover-files"
+				o.Reason = "卷文件可取回到管理员恢复目录，再由应用导入 SSD 卷"
+				break
+			}
 			if !compatible {
 				o.Action = "recover-files"
 				o.Reason = "目标系统或架构不同，先导出卷文件并由应用验证兼容性"

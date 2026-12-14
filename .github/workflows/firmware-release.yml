@@ -176,6 +176,30 @@ jobs:
           gh release upload "$tag" "${assets[@]}" "$tag.sha256" "$tag.json" "${ota_assets[@]}"
           gh release edit "$tag" --draft=false --verify-tag --notes-file "$notes" --latest=false
 
+  refresh-pages-index:
+    needs: release
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: write
+    steps:
+      - name: Refresh the public firmware index
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in 1 2 3; do
+            if timeout 30s gh workflow run docs.yml --repo "$GITHUB_REPOSITORY" --ref main; then
+              exit 0
+            fi
+            if [[ "$attempt" != 3 ]]; then
+              sleep "$((attempt * 3))"
+            fi
+          done
+          echo "::warning::Firmware is available. The scheduled Pages refresh will retry the version index."
+          exit 1
+
   update-latest:
     needs: release
     if: github.event_name != 'pull_request'

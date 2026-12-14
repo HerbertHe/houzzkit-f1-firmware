@@ -16,6 +16,8 @@ import (
 
 const Repository = "HerbertHe/houzzkit-f1-firmware"
 const ReleasesURL = "https://github.com/" + Repository + "/releases"
+const releaseIndexURL = "https://houzzkit.ibert.me/firmware/index.json"
+const releaseIndexMaxAge = 36 * time.Hour
 const board = "houzzkit-force1"
 const otaLayout = "rockchip-gpt-recovery-ota-v1"
 const directoryLayout = "rockchip-gpt-directory-ota-v2"
@@ -39,12 +41,19 @@ type asset struct {
 }
 
 type release struct {
-	Tag        string  `json:"tag_name"`
-	Notes      string  `json:"body"`
-	Published  string  `json:"published_at"`
-	Draft      bool    `json:"draft"`
-	Prerelease bool    `json:"prerelease"`
-	Assets     []asset `json:"assets"`
+	Tag        string    `json:"tag_name"`
+	Notes      string    `json:"body"`
+	Published  string    `json:"published_at"`
+	Draft      bool      `json:"draft"`
+	Prerelease bool      `json:"prerelease"`
+	Assets     []asset   `json:"assets"`
+	Metadata   *Metadata `json:"metadata,omitempty"`
+}
+
+type releaseIndex struct {
+	Schema      int       `json:"schema"`
+	GeneratedAt time.Time `json:"generated_at"`
+	Releases    []release `json:"releases"`
 }
 
 type Download struct {
@@ -252,12 +261,24 @@ func Check(ctx context.Context, client *http.Client, installed Metadata) (Report
 	if installed.Board != "" && installed.Board != board || (installed.Flavor != "ubuntu" && installed.Flavor != "armbian") {
 		return Report{State: "unknown"}, nil
 	}
-	const maxPages = 4
-	type releaseVersion struct {
-		row   release
-		order version
+	var index releaseIndex
+	indexCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	_, err := getJSON(indexCtx, client, releaseIndexURL, 512<<10, &index)
+	cancel()
+	age := time.Since(index.GeneratedAt)
+	if err == nil && index.Schema == 1 && age >= -5*time.Minute && age <= releaseIndexMaxAge {
+		report, err := checkReleases(ctx, client, installed, index.Releases, true)
+		if err == nil && (report.State == "available" || report.State == "current" ||
+			report.State == "not-comparable") {
+			return report, nil
+		}
 	}
-	var releases []releaseVersion
+	return checkReleaseAPI(ctx, client, installed)
+}
+
+func checkReleaseAPI(ctx context.Context, client *http.Client, installed Metadata) (Report, error) {
+	const maxPages = 4
+	var releases []release
 	for page := 1; page <= maxPages; page++ {
 		var rows []release
 		location := fmt.Sprintf("https://api.github.com/repos/%s/releases?per_page=100&page=%d", Repository, page)
@@ -265,18 +286,27 @@ func Check(ctx context.Context, client *http.Client, installed Metadata) (Report
 		if err != nil {
 			return Report{}, err
 		}
-		for _, r := range rows {
-			v, ok := parseVersion(r.Tag)
-			if !ok || v.flavor != installed.Flavor || r.Draft || r.Prerelease || r.Published == "" {
-				continue
-			}
-			releases = append(releases, releaseVersion{r, v})
-		}
+		releases = append(releases, rows...)
 		if !next {
 			break
 		}
 		if page == maxPages {
 			return Report{}, errors.New("发布列表超过查询范围，无法确认最新版本")
+		}
+	}
+	return checkReleases(ctx, client, installed, releases, false)
+}
+
+func checkReleases(ctx context.Context, client *http.Client, installed Metadata, rows []release, indexed bool) (Report, error) {
+	type releaseVersion struct {
+		row   release
+		order version
+	}
+	var releases []releaseVersion
+	for _, row := range rows {
+		v, ok := parseVersion(row.Tag)
+		if ok && v.flavor == installed.Flavor && !row.Draft && !row.Prerelease && row.Published != "" {
+			releases = append(releases, releaseVersion{row, v})
 		}
 	}
 	if len(releases) == 0 {
@@ -299,13 +329,20 @@ func Check(ctx context.Context, client *http.Client, installed Metadata) (Report
 		if !ok {
 			continue
 		}
-		location := ReleasesURL + "/download/" + row.Tag + "/" + row.Tag + ".json"
 		var meta Metadata
-		if _, err := getJSON(ctx, client, location, 64<<10, &meta); err != nil {
-			if errors.Is(err, errAssetNotFound) {
+		if indexed {
+			if row.Metadata == nil {
 				continue
 			}
-			return Report{}, err
+			meta = *row.Metadata
+		} else {
+			location := ReleasesURL + "/download/" + row.Tag + "/" + row.Tag + ".json"
+			if _, err := getJSON(ctx, client, location, 64<<10, &meta); err != nil {
+				if errors.Is(err, errAssetNotFound) {
+					continue
+				}
+				return Report{}, err
+			}
 		}
 		if meta.Version != row.Tag || meta.Flavor != installed.Flavor || meta.Board != board ||
 			meta.Layout == "" || (installed.Layout != "" && meta.Layout != installed.Layout) {

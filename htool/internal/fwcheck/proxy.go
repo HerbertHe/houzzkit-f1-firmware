@@ -48,7 +48,9 @@ type releaseProxyTransport struct {
 }
 
 func (p releaseProxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Response == nil && req.URL.Scheme == "https" && isReleaseHost(req.URL.Host) {
+	// Public release downloads can use mirrors that do not accept API calls.
+	if req.Response == nil && req.URL.Scheme == "https" &&
+		req.URL.Host != "api.github.com" && isReleaseHost(req.URL.Host) {
 		proxied, err := url.Parse(p.prefix + req.URL.String())
 		if err != nil {
 			return nil, err

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 type transportFunc func(*http.Request) (*http.Response, error)
@@ -48,7 +49,7 @@ func TestCheckUsesCompleteReleaseListAndNumericOrder(t *testing.T) {
 		}
 		return response(http.StatusOK, Metadata{Flavor: "ubuntu", Version: chosen.Tag, Board: board, Layout: "single"}), nil
 	})}
-	result, err := Check(context.Background(), client, installed)
+	result, err := checkReleaseAPI(context.Background(), client, installed)
 	if err != nil || result.State != "available" || result.Candidate.Version != chosen.Tag ||
 		result.Candidate.Bytes != 100 || result.Candidate.Parts != 2 || !strings.HasSuffix(result.Candidate.Downloads[0].Name, "part-000") {
 		t.Fatalf("result %+v, error %v", result, err)
@@ -69,7 +70,7 @@ func TestCheckKeepsReleaseLinkWhenPartsOrLayoutDoNotMatch(t *testing.T) {
 			}
 			return response(http.StatusOK, Metadata{Flavor: "armbian", Version: r.Tag, Board: board, Layout: "other"}), nil
 		})}
-		report, err := Check(context.Background(), client, current)
+		report, err := checkReleaseAPI(context.Background(), client, current)
 		if err != nil || report.State != "unverified" || report.Candidate.URL == "" || len(report.Candidate.Downloads) != 0 {
 			t.Fatalf("report %+v, error %v", report, err)
 		}
@@ -96,7 +97,7 @@ func TestCheckSkipsIncompatibleAndIncompleteReleases(t *testing.T) {
 		}
 	})}
 	local := Metadata{Flavor: "ubuntu", Board: board, Layout: directoryLayout, Version: currentTag}
-	report, err := Check(context.Background(), client, local)
+	report, err := checkReleaseAPI(context.Background(), client, local)
 	candidate := report.Candidate
 	if err != nil || report.State != "available" || candidate == nil || candidate.Version != target.Tag ||
 		!candidate.OTA || candidate.Parts != 2 || len(candidate.Downloads) != 3 {
@@ -110,7 +111,7 @@ func TestCheckRejectsIncompletePagination(t *testing.T) {
 		resp.Header.Add("Link", `<https://api.github.com/page>; rel="next"`)
 		return resp, nil
 	})}
-	if _, err := Check(context.Background(), client, Metadata{Flavor: "ubuntu"}); err == nil {
+	if _, err := checkReleaseAPI(context.Background(), client, Metadata{Flavor: "ubuntu"}); err == nil {
 		t.Fatal("incomplete pagination was accepted")
 	}
 }
@@ -150,7 +151,7 @@ func TestCheckOTAReleaseRejectsUnpublishedAndOlderVersions(t *testing.T) {
 	}
 }
 
-func TestReleaseProxyKeepsOriginalURLHeadersAndRedirects(t *testing.T) {
+func TestReleaseProxySkipsAPIAndPreservesDownloadHeadersAndRedirects(t *testing.T) {
 	client, err := NewProxyClient("https://proxy.example/mirror")
 	if err != nil {
 		t.Fatal(err)
@@ -162,7 +163,7 @@ func TestReleaseProxyKeepsOriginalURLHeadersAndRedirects(t *testing.T) {
 		switch len(requests) {
 		case 1:
 			if !strings.HasSuffix(r.URL.String(), "/repos/test/releases?page=2") || r.Header.Get("Accept") == "" {
-				t.Fatal("proxy request lost its query or headers")
+				t.Fatal("direct API request lost its query or headers")
 			}
 			return response(200, map[string]string{}), nil
 		case 2:
@@ -191,7 +192,7 @@ func TestReleaseProxyKeepsOriginalURLHeadersAndRedirects(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if len(requests) != 3 || requests[0] != "https://proxy.example/mirror/https://api.github.com/repos/test/releases?page=2" ||
+	if len(requests) != 3 || requests[0] != "https://api.github.com/repos/test/releases?page=2" ||
 		requests[1] != "https://proxy.example/mirror/https://github.com/test/asset" ||
 		requests[2] != "https://proxy.example/cached/asset" {
 		t.Fatalf("unexpected proxy URLs: %v", requests)
@@ -204,5 +205,65 @@ func TestReleaseProxyKeepsOriginalURLHeadersAndRedirects(t *testing.T) {
 		if _, err := NormalizeProxyPrefix(invalid); err == nil {
 			t.Errorf("accepted invalid proxy: %q", invalid)
 		}
+	}
+}
+
+func TestCheckUsesPagesIndexForBothFlavors(t *testing.T) {
+	for _, flavor := range []string{"ubuntu", "armbian"} {
+		t.Run(flavor, func(t *testing.T) {
+			tag := "houzzkit-firmware-" + flavor + "-2026_12_14_2"
+			target := fixture(tag)
+			target.Assets = append(target.Assets, asset{Name: "manifest.json", Size: 128, State: "uploaded"})
+			target.Metadata = &Metadata{Version: tag, Flavor: flavor, Board: board, Layout: directoryLayout}
+			wrongLayout := fixture(tag[:len(tag)-1] + "3")
+			wrongLayout.Metadata = &Metadata{Version: wrongLayout.Tag, Flavor: flavor, Board: board, Layout: otaLayout}
+			client := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.String() != releaseIndexURL {
+					t.Fatalf("unexpected request: %s", r.URL)
+				}
+				return response(http.StatusOK, releaseIndex{1, time.Now(), []release{wrongLayout, target}}), nil
+			})}
+			installed := Metadata{Version: strings.TrimSuffix(tag, "_2"), Flavor: flavor, Board: board, Layout: directoryLayout}
+			report, err := Check(context.Background(), client, installed)
+			if err != nil || report.State != "available" || report.Candidate == nil ||
+				report.Candidate.Version != tag || !report.Candidate.OTA {
+				t.Fatalf("report %+v, error %v", report, err)
+			}
+		})
+	}
+}
+
+func TestCheckFallsBackToAPIForInvalidPagesIndex(t *testing.T) {
+	installed := Metadata{Version: "houzzkit-firmware-armbian-2026_12_14", Flavor: "armbian", Board: board, Layout: directoryLayout}
+	tag := installed.Version + "_2"
+	for _, entry := range []struct {
+		name  string
+		code  int
+		index releaseIndex
+	}{
+		{"unavailable", http.StatusNotFound, releaseIndex{}},
+		{"unknown schema", http.StatusOK, releaseIndex{2, time.Now(), nil}},
+		{"stale", http.StatusOK, releaseIndex{1, time.Now().Add(-48 * time.Hour), nil}},
+		{"no compatible release", http.StatusOK, releaseIndex{1, time.Now(), []release{fixture(tag)}}},
+	} {
+		t.Run(entry.name, func(t *testing.T) {
+			client := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+				switch r.URL.Host {
+				case "houzzkit.ibert.me":
+					return response(entry.code, entry.index), nil
+				case "api.github.com":
+					return response(http.StatusOK, []release{fixture(tag)}), nil
+				case "github.com":
+					return response(http.StatusOK, Metadata{Version: tag, Flavor: "armbian", Board: board, Layout: directoryLayout}), nil
+				default:
+					t.Fatalf("unexpected request: %s", r.URL)
+					return nil, nil
+				}
+			})}
+			report, err := Check(context.Background(), client, installed)
+			if err != nil || report.State != "available" || report.Candidate == nil || report.Candidate.Version != tag {
+				t.Fatalf("report %+v, error %v", report, err)
+			}
+		})
 	}
 }

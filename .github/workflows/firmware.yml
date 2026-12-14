@@ -81,6 +81,7 @@ jobs:
     needs: [version, build]
     if: needs.version.outputs.publish == 'true'
     permissions:
+      actions: write
       contents: write
     uses: ./.github/workflows/firmware-release.yml
     with:

@@ -113,7 +113,10 @@ func (m *hardwareManager) serialOperation(operation string, request *serialReque
 		return hardwareError(404, "串口会话已结束。")
 	}
 	switch operation {
-	case "serial-read":
+	case "serial-read", "serial-snapshot":
+		if operation == "serial-snapshot" {
+			_ = s.readAvailable()
+		}
 		s.lastClient = time.Now()
 		return hardwareReply{Serial: s.readSince(request.After)}
 	case "serial-send":
@@ -175,7 +178,6 @@ func (s *assistantSession) append(direction string, data []byte) {
 func (m *hardwareManager) readAssistantPort(s *assistantSession) {
 	timer := time.NewTicker(40 * time.Millisecond)
 	defer timer.Stop()
-	var data [512]byte
 	for range timer.C {
 		m.serialMu.Lock()
 		if m.serialSessions[s.port] != s {
@@ -187,20 +189,7 @@ func (m *hardwareManager) readAssistantPort(s *assistantSession) {
 			m.serialMu.Unlock()
 			return
 		}
-		var failed bool
-		for range 4 {
-			n, err := syscall.Read(s.fd, data[:])
-			if n > 0 {
-				s.append("RX", data[:n])
-			}
-			failed = err != nil && !errors.Is(err, syscall.EAGAIN) && !errors.Is(err, syscall.EINTR)
-			if failed {
-				log.Printf("serial assistant read %s: %v", s.port, err)
-			}
-			if n < len(data) || err != nil {
-				break
-			}
-		}
+		failed := s.readAvailable() != nil
 		if failed && !s.closing {
 			m.releaseAssistantPort(s)
 		}
@@ -209,6 +198,25 @@ func (m *hardwareManager) readAssistantPort(s *assistantSession) {
 			return
 		}
 	}
+}
+
+// Read at most one polling batch while holding serialMu.
+func (s *assistantSession) readAvailable() error {
+	var data [512]byte
+	for range 4 {
+		n, err := syscall.Read(s.fd, data[:])
+		if n > 0 {
+			s.append("RX", data[:n])
+		}
+		if err != nil && !errors.Is(err, syscall.EAGAIN) && !errors.Is(err, syscall.EINTR) {
+			log.Printf("serial assistant read %s: %v", s.port, err)
+			return err
+		}
+		if n < len(data) || err != nil {
+			break
+		}
+	}
+	return nil
 }
 
 // The caller holds serialMu. Reserve this port while waiting without blocking
@@ -227,6 +235,8 @@ func (m *hardwareManager) disconnectAssistantPort(s *assistantSession) string {
 		}
 		warning = "串口已断开，部分排队数据可能未发完。"
 	}
+	// Save buffered RX even if the output drained before the last read tick.
+	_ = s.readAvailable()
 	if err := m.releaseAssistantPort(s); err != nil {
 		warning += "串口原参数恢复失败。"
 	}

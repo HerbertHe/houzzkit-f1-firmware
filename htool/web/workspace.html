@@ -127,48 +127,90 @@ devices:
           </details>
         </div>
       </section>
-      <section data-route="/hardware/serial" hidden>
-        <h1>串口助手</h1>
-        <article class="account">
-          <h2><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#plug"></use></svg>连接设置</h2>
-          <div class="serial-grid">
-            <label>板载接口<select id="serial-port"></select></label>
-            <label>波特率<select id="serial-baud"></select></label>
-            <label>数据位<select id="serial-bits"></select></label>
-            <label>校验位<select id="serial-parity"></select></label>
-            <label>停止位<select id="serial-stop"></select></label>
+      <section id="serial-workspace" data-route="/hardware/serial" hidden>
+        <div class="serial-heading">
+          <h1>串口助手</h1>
+          <button id="serial-fullscreen" type="button" class="action-button serial-button" aria-pressed="false" title="全屏" aria-label="全屏"><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#maximize"></use></svg><span class="serial-desktop">全屏</span></button>
+        </div>
+        <article class="account serial-terminal">
+          <div class="serial-toolbar serial-connection">
+            <div class="serial-controls">
+              <select id="serial-port" aria-label="板载接口"><option value="">选择串口</option></select>
+              <details class="serial-flyout" name="serial-popover">
+                <summary class="button action-button serial-button" title="连接参数" aria-label="连接参数"><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#settings"></use></svg><span id="serial-parameters">9600 · 8N1</span></summary>
+                <div class="account serial-popover serial-parameters">
+                  <h2>连接参数</h2>
+                  <div class="serial-grid">
+                    <label>波特率<select id="serial-baud"></select></label>
+                    <label>数据位<select id="serial-bits"></select></label>
+                    <label>校验位<select id="serial-parity"></select></label>
+                    <label>停止位<select id="serial-stop"></select></label>
+                  </div>
+                  <button type="button" id="serial-refresh" class="action-button serial-button"><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#refresh-cw"></use></svg>刷新端口</button>
+                </div>
+              </details>
+              <span id="serial-state" class="serial-state">未连接</span>
+            </div>
+            <button type="button" id="serial-close" class="action-button serial-button" title="断开" aria-label="断开" hidden><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#unplug"></use></svg><span class="serial-desktop">断开</span></button>
+            <button type="button" id="serial-open" class="action-button primary serial-button" title="连接" aria-label="连接" disabled><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#plug"></use></svg><span class="serial-desktop">连接</span></button>
           </div>
-          <p class="note" id="serial-status" role="status"></p>
-          <footer>
-            <button type="button" id="serial-refresh" class="action-button icon-button" title="刷新端口" aria-label="刷新端口"><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#refresh-cw"></use></svg></button>
-            <button type="button" id="serial-close" class="action-button" disabled><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#unplug"></use></svg>断开</button>
-            <button type="button" id="serial-open" class="action-button primary" disabled><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#plug"></use></svg>连接</button>
-          </footer>
-        </article>
-        <article class="account">
-          <h2><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#scroll-text"></use></svg>收发记录</h2>
-          <div class="serial-grid">
-            <label>显示格式<select id="serial-view"><option value="text">文本</option><option value="hex">HEX</option></select></label>
-            <label class="serial-toggle"><input type="checkbox" id="serial-time" checked>显示时间</label>
-            <label class="serial-toggle"><input type="checkbox" id="serial-pause">暂停自动滚动</label>
+          <div class="serial-toolbar serial-receive">
+            <div class="serial-segment" role="group" aria-label="显示格式">
+              <button type="button" class="action-button serial-button" data-serial-view="text" aria-pressed="true">文本</button>
+              <button type="button" class="action-button serial-button" data-serial-view="hex" aria-pressed="false">HEX</button>
+            </div>
+            <span class="serial-counts">TX <strong id="serial-tx-count">0</strong> B · RX <strong id="serial-rx-count">0</strong> B</span>
+            <div class="serial-controls serial-log-actions">
+              <button type="button" id="serial-record" class="action-button serial-button" title="开始录制" aria-label="开始录制" aria-pressed="false" disabled><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#serial-record"></use></svg><span class="serial-desktop">录制</span></button>
+              <button type="button" id="serial-export" class="action-button icon-button serial-button" title="下载当前记录" aria-label="下载当前记录" disabled><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#download"></use></svg></button>
+              <button type="button" id="serial-clear" class="action-button icon-button serial-button serial-desktop" title="清屏" aria-label="清屏"><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#x"></use></svg></button>
+              <details class="serial-flyout serial-right" name="serial-popover">
+                <summary class="button action-button icon-button serial-button" title="显示与缓存" aria-label="显示与缓存"><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#serial-more"></use></svg></summary>
+                <div class="account serial-popover">
+                  <h2>显示与缓存</h2>
+                  <label class="serial-setting">显示毫秒时间<input type="checkbox" id="serial-time" checked></label>
+                  <label class="serial-setting">跟随最新记录<input type="checkbox" id="serial-follow" checked></label>
+                  <div class="serial-setting"><label for="serial-capacity">收发缓存条数</label><input type="number" id="serial-capacity" min="100" max="10000" step="1" value="256" inputmode="numeric"></div>
+                  <p class="note" id="serial-capacity-note" role="status">100–10,000 条，缓存满时移除最早的记录。</p>
+                  <button type="button" id="serial-clear-mobile" class="action-button serial-button serial-mobile"><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#x"></use></svg>清屏</button>
+                </div>
+              </details>
+            </div>
           </div>
-          <p class="rule">本次连接 · TX <span id="serial-tx-count">0</span> 字节 · RX <span id="serial-rx-count">0</span> 字节</p>
-          <pre id="serial-log" aria-label="串口收发记录" tabindex="0"></pre>
-          <footer>
-            <button type="button" id="serial-clear" class="action-button"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#x"></use></svg>清屏</button>
-            <button type="button" id="serial-export" class="action-button"><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#download"></use></svg>导出</button>
-          </footer>
-        </article>
-        <article class="account">
-          <h2><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#send"></use></svg>发送</h2>
-          <div class="serial-grid">
-            <label>输入格式<select id="serial-format"><option value="text">文本</option><option value="hex">HEX</option></select></label>
-            <label>追加换行<select id="serial-ending"><option value="none">无</option><option value="cr">CR</option><option value="lf">LF</option><option value="crlf">CRLF</option><option value="lfcr">LFCR</option></select></label>
+          <div class="serial-viewport">
+            <div id="serial-log" aria-label="串口收发记录" role="region" tabindex="0">
+              <p id="serial-log-note" class="note" hidden></p>
+              <div id="serial-log-entries"></div>
+            </div>
+            <button type="button" id="serial-latest" class="action-button serial-button" hidden>回到最新</button>
           </div>
-          <label for="serial-input">发送内容</label>
-          <textarea id="serial-input" rows="4" maxlength="4096" spellcheck="false"></textarea>
-          <p class="note" id="serial-send-result" role="status"></p>
-          <footer><button type="button" id="serial-send" class="action-button primary" disabled><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#send"></use></svg>发送</button></footer>
+          <div class="serial-composer">
+            <div class="serial-toolbar">
+              <div class="serial-controls">
+                <select id="serial-format" aria-label="输入格式"><option value="text">文本</option><option value="hex">HEX</option></select>
+                <select id="serial-ending" aria-label="追加换行"><option value="none">无换行</option><option value="cr">CR</option><option value="lf">LF</option><option value="crlf">CRLF</option><option value="lfcr">LFCR</option></select>
+                <details class="serial-flyout serial-history" name="serial-popover">
+                  <summary class="button action-button serial-button"><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#serial-history"></use></svg>最近指令</summary>
+                  <div class="account serial-popover">
+                    <div class="card-heading"><h2>最近指令</h2><span id="serial-history-count" class="note"></span></div>
+                    <div id="serial-history-items"></div>
+                    <button type="button" id="serial-history-clear" class="action-button serial-button">清空历史</button>
+                  </div>
+                </details>
+              </div>
+              <span class="note serial-desktop">⌘ / Ctrl + Enter 发送</span>
+            </div>
+            <div class="serial-send-row">
+              <textarea id="serial-input" rows="1" maxlength="4096" aria-label="发送内容" placeholder="输入指令" spellcheck="false"></textarea>
+              <button type="button" id="serial-send" class="action-button primary serial-button" disabled><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#send"></use></svg>发送</button>
+            </div>
+            <div class="serial-feedback">
+              <p id="serial-status" class="note" role="status"></p>
+              <p id="serial-send-result" class="note" role="status"></p>
+              <p id="serial-record-status" class="note" role="status"></p>
+              <button type="button" id="serial-record-retry" class="action-button serial-button" hidden>重新下载录制</button>
+            </div>
+          </div>
         </article>
       </section>
       <section data-route="/hardware/boot-checks" hidden>

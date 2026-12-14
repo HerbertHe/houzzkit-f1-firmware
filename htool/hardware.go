@@ -160,7 +160,7 @@ func (m *hardwareManager) serveHardware(listener net.Listener, uid uint32) error
 			case "serial-close":
 				_ = conn.SetDeadline(time.Now().Add(serialCloseRPCTimeout))
 				reply = m.serialOperation(request.Operation, request.Serial)
-			case "serial-ports", "serial-open", "serial-read", "serial-send":
+			case "serial-ports", "serial-open", "serial-read", "serial-snapshot", "serial-send":
 				reply = m.serialOperation(request.Operation, request.Serial)
 			default:
 				reply = hardwareError(400, "操作不受支持。")

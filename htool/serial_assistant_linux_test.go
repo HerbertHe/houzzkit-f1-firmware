@@ -49,3 +49,28 @@ func TestAssistantByteCountsSurviveRecordEviction(t *testing.T) {
 			report.TXBytes, report.RXBytes, report.Missed, len(report.Events))
 	}
 }
+
+func TestAssistantReadAvailableKeepsFinalReceiveBytes(t *testing.T) {
+	var pipe [2]int
+	if err := syscall.Pipe2(pipe[:], syscall.O_NONBLOCK|syscall.O_CLOEXEC); err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(pipe[0])
+	defer syscall.Close(pipe[1])
+	session := assistantSession{fd: pipe[0]}
+	session.append("TX", []byte("sent"))
+	if _, err := syscall.Write(pipe[1], []byte("tail")); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.readAvailable(); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.readAvailable(); err != nil {
+		t.Fatalf("an empty nonblocking buffer should be fine: %v", err)
+	}
+	reply := session.readSince(1)
+	if len(reply.Events) != 1 || reply.Events[0].Direction != "RX" ||
+		string(reply.Events[0].Data) != "tail" || reply.RXBytes != 4 || reply.TXBytes != 4 {
+		t.Fatalf("unexpected final snapshot: %+v", reply)
+	}
+}

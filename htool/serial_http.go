@@ -146,6 +146,14 @@ func (h webHandler) serveSerialSocket(conn *websocket.Conn, r *http.Request, req
 				if write(serialSocketMessage{Type: "sent", serialReply: reply.Serial, Error: reply.Error}) != nil {
 					return
 				}
+			case message.kind == websocket.TextMessage && string(message.data) == "record-stop":
+				reply := call("serial-snapshot")
+				if reply.Code == 0 && len(reply.Serial.Events) != 0 {
+					request.After = reply.Serial.Events[len(reply.Serial.Events)-1].Sequence
+				}
+				if write(serialSocketMessage{Type: "record-stopped", serialReply: reply.Serial, Error: reply.Error}) != nil {
+					return
+				}
 			case message.kind == websocket.TextMessage && string(message.data) == "close":
 				reply := call("serial-close")
 				if reply.Code == 0 || reply.Code == http.StatusNotFound {

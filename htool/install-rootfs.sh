@@ -25,11 +25,18 @@ test -e "$rootfs/usr/lib/aarch64-linux-gnu/libpam.so.0"
 test -f "$rootfs/usr/lib/aarch64-linux-gnu/security/pam_unix.so"
 install -D -m 0755 "$binary" "$rootfs/usr/local/bin/htoold"
 install -D -m 0644 "$project/GORILLA-WEBSOCKET-LICENSE" "$rootfs/usr/share/doc/htoold/GORILLA-WEBSOCKET-LICENSE"
+install -D -m 0644 "$project/MCP-DEPENDENCIES-LICENSE" "$rootfs/usr/share/doc/htoold/MCP-DEPENDENCIES-LICENSE"
 install -D -m 0750 "$pam_helper" "$rootfs/usr/local/libexec/htoold-pam"
 install -D -m 0644 "$project/pam/htoold" "$rootfs/etc/pam.d/htoold"
 install -D -m 0644 "$project/systemd/60-houzzkit-watchdog.conf" \
   "$rootfs/usr/lib/systemd/system.conf.d/60-houzzkit-watchdog.conf"
 install -D -m 0644 "$project/systemd/htool.sysusers.conf" "$rootfs/usr/lib/sysusers.d/htool.conf"
+install -D -m 0755 "$project/scripts/htool-mcp-shell" "$rootfs/usr/local/libexec/htool-mcp-shell"
+if ! grep -Eq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config[.]d/[*][.]conf([[:space:]]|$)' "$rootfs/etc/ssh/sshd_config"; then
+  echo "Missing OpenSSH configuration directory include" >&2
+  exit 1
+fi
+install -D -m 0644 "$project/ssh/htool-mcp.conf" "$rootfs/etc/ssh/sshd_config.d/90-houzzkit-mcp.conf"
 install -d -m 0700 "$rootfs/etc/htool"
 install -d -m 0755 "$rootfs/etc/systemd/system/ssh.service.d"
 if [[ "$mode" == fresh ]]; then
@@ -72,6 +79,8 @@ install -D -m 0644 "$project/systemd/docker.service.d/10-htool-hardware.conf" \
 install -D -m 0644 "$project/systemd/docker.socket.d/10-houzzkit-permissions.conf" \
   "$rootfs/usr/lib/systemd/system/docker.socket.d/10-houzzkit-permissions.conf"
 systemd-sysusers --root="$rootfs" htool.conf
+# An impossible password hash permits public-key authentication even without PAM.
+usermod --root "$rootfs" --password '*' htool-mcp
 rm -f -- "$rootfs/usr/lib/systemd/system/htool-web.service"
 if [[ -L "$rootfs/etc/systemd/system/multi-user.target.wants/htool-web.service" ]]; then
   rm -- "$rootfs/etc/systemd/system/multi-user.target.wants/htool-web.service"
@@ -143,7 +152,7 @@ EOF
   done > "$rootfs/etc/ssh/sshd_config.d/00-houzzkit-host-keys.conf"
   systemctl --root="$rootfs" enable htool-userdata-identity.service
 fi
-systemctl --root="$rootfs" enable htool-ssd.timer htool-ssd-watch.timer bluetooth.service avahi-daemon.service htool-account.socket htool-web.socket htool-redirect.socket htool-hardware.socket htool-maintenance.socket htool-maintenance.service htool-firmware-check.socket htool-factory-reset.service htool-restore-recovery.service htoold.service htool-hardware.service houzzkit-ethernet-tuning.service htool-wifi-failover.service
+systemctl --root="$rootfs" enable htool-ssd.timer htool-ssd-watch.timer bluetooth.service avahi-daemon.service htool-account.socket htool-web.socket htool-redirect.socket htool-hardware.socket htool-maintenance.socket htool-maintenance.service htool-mcp.socket htool-firmware-check.socket htool-factory-reset.service htool-restore-recovery.service htoold.service htool-hardware.service houzzkit-ethernet-tuning.service htool-wifi-failover.service
 
 # Keep the startup diagnostics in the journal and on the physical console.
 install -d -m 0755 "$rootfs/etc/systemd/system.conf.d"

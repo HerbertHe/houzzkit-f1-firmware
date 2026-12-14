@@ -1,0 +1,13 @@
+[Unit]
+Description=Houzzkit MCP maintenance broker
+Requires=htool-mcp.socket
+After=htool-mcp.socket htool-factory-reset.service htool-userdata-identity.service
+
+[Service]
+Sockets=htool-mcp.socket
+ExecStart=/usr/local/bin/htoold mcp-broker
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=yes
+ReadWritePaths=/etc/htool
+RestrictAddressFamilies=AF_UNIX

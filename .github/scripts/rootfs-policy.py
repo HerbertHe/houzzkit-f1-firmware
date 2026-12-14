@@ -32,6 +32,7 @@ REQUIRED_UNIT_LINKS = {
     "multi-user.target.wants/houzzkit-ethernet-tuning.service": "houzzkit-ethernet-tuning.service",
     "timers.target.wants/htool-ota-prune.timer": "htool-ota-prune.timer",
     "sockets.target.wants/htool-firmware-check.socket": "htool-firmware-check.socket",
+    "sockets.target.wants/htool-mcp.socket": "htool-mcp.socket",
     "multi-user.target.wants/htool-factory-reset.service": "htool-factory-reset.service",
     "htool-account.socket.requires/htool-factory-reset.service": "htool-factory-reset.service",
     "docker.service.requires/htool-factory-reset.service": "htool-factory-reset.service",
@@ -70,6 +71,13 @@ UNITS = {
     ),
     "/usr/lib/systemd/system/htool-firmware-check.socket": (
         "SocketUser=htool", "SocketMode=0600",
+    ),
+    "/usr/lib/systemd/system/htool-mcp.service": (
+        "Sockets=htool-mcp.socket", "ExecStart=/usr/local/bin/htoold mcp-broker",
+        "RestrictAddressFamilies=AF_UNIX",
+    ),
+    "/usr/lib/systemd/system/htool-mcp.socket": (
+        "ListenStream=/run/htool-mcp.sock", "SocketUser=htool-mcp", "SocketMode=0600",
     ),
     "/usr/lib/systemd/system/htoold.service": ("User=htool", "ProtectSystem=strict", "PrivateNetwork=yes"),
     "/usr/lib/systemd/system.conf.d/60-houzzkit-watchdog.conf": ("[Manager]", "RuntimeWatchdogSec=20s"),

@@ -6,6 +6,7 @@
 - [下载固件](https://github.com/HerbertHe/houzzkit-f1-firmware/releases)
 - [硬件支持](https://houzzkit.ibert.me/guide/hardware.html)
 - [安装指南](https://houzzkit.ibert.me/guide/flashing.html)
+- [MCP 自动维护](https://houzzkit.ibert.me/maintenance/mcp.html)
 - [开发与构建](https://houzzkit.ibert.me/development/build.html)
 
 工作台视觉参考 [luci-theme-7dollar](https://github.com/itsmaiGe/luci-theme-7dollar)。

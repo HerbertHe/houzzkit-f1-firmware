@@ -12,6 +12,7 @@ StateDirectory=htool-maintenance
 StateDirectoryMode=0700
 UMask=0077
 ProtectSystem=yes
+ReadWritePaths=/etc/htool
 NoNewPrivileges=yes
 PrivateTmp=yes
 

@@ -62,7 +62,7 @@ SSD 管理可沿用分层思路。先展示整盘是否存在、分区及文件�
 
 原厂 `houzzkitd` 的 `GetAppRunLog` 通过 Docker `ContainerLogs` 读取容器日志，安装与取消流程会发出任务通知。工作台已有维护任务、受管日志和 1Panel 入口。可以先为 Docker、containerd 和 htoold 展示只读状态，并在故障时打开已有日志页的对应来源。容器安装和管理继续交给 1Panel。
 
-原厂 `watchdog.py` 将工作台心跳用于状态 LED，同时独立喂 `/dev/watchdog`。本项目已有 systemd 服务重启和通用固件的 `RuntimeWatchdogSec=20s`。htool 参照原厂 GPIO18 的高电平点灯行为，增加 GPIO0_C2 的板级 LED 定义，仍需实机核对灯与极性。 [当前日志采集](https://github.com/HerbertHe/houzzkit-f1-firmware/blob/main/htool/maintenance_logs.go) · [硬件看门狗配置](https://github.com/HerbertHe/houzzkit-f1-firmware/blob/main/htool/systemd/60-houzzkit-watchdog.conf)
+原厂 `watchdog.py` 将工作台心跳用于状态 LED，同时独立喂 `/dev/watchdog`。本项目已有 systemd 服务重启和通用固件的 `RuntimeWatchdogSec=20s`。htool 参照原厂 GPIO18 的高电平点灯行为，增加 GPIO0_C2 的板级 LED 定义，仍需实机核对灯与极性。 [当前日志采集](https://github.com/HerbertHe/houzzkit-f1-firmware/blob/main/htool/internal/daemon/maintenance_logs.go) · [硬件看门狗配置](https://github.com/HerbertHe/houzzkit-f1-firmware/blob/main/htool/systemd/60-houzzkit-watchdog.conf)
 
 ## 板级配置和网口调优
 

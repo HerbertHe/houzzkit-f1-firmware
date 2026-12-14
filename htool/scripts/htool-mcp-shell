@@ -1,0 +1,14 @@
+#!/bin/sh
+# Only OpenSSH's forced command for a registered key may start the stdio server.
+set -eu
+[ "$#" -eq 2 ] && [ "$1" = "-c" ] || exit 126
+prefix='/usr/local/bin/htoold mcp '
+case "$2" in
+    "$prefix"*) id=${2#"$prefix"} ;;
+    *) exit 126 ;;
+esac
+case "$id" in
+    *[!0123456789abcdef]*) exit 126 ;;
+esac
+[ "${#id}" -eq 32 ] || exit 126
+exec /usr/local/bin/htoold mcp "$id"

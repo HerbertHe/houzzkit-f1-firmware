@@ -8,3 +8,6 @@ as provided in LICENSE, unless a file specifies its own license.
 
 The Rockchip BSP, Linux kernel, U-Boot, Ubuntu packages, firmware blobs and
 vendor tools retain their respective copyright notices and license terms.
+
+The MCP components link third-party Go modules. The corresponding notices are
+in htool/MCP-DEPENDENCIES-LICENSE and shipped in the firmware documentation directory.

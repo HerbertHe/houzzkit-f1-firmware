@@ -1,0 +1,11 @@
+[Unit]
+Description=Houzzkit MCP stdio local broker socket
+After=systemd-sysusers.service
+
+[Socket]
+ListenStream=/run/htool-mcp.sock
+SocketUser=htool-mcp
+SocketMode=0600
+
+[Install]
+WantedBy=sockets.target

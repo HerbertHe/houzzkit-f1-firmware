@@ -8,6 +8,15 @@ import sys
 from pathlib import Path
 
 
+def stage_web_assets(stage):
+    htool = Path(__file__).resolve().parents[2] / "htool"
+    assets = stage / "usr/share/houzzkit-recovery"
+    assets.mkdir(parents=True, exist_ok=True)
+    for source in ("web/styles/style.css", "web/icons/icons.svg",
+                   "recovery-web/index.html", "recovery-web/recovery.js"):
+        shutil.copyfile(htool / source, assets / Path(source).name)
+
+
 def main():
     root, stage = (Path(value).resolve() for value in sys.argv[1:3])
     init, identity = map(Path, sys.argv[3:5])
@@ -54,13 +63,7 @@ def main():
         ip = "/usr/bin/ip" if (root / "usr/bin/ip").is_file() else "/usr/sbin/ip"
         copy_elf(ip, "/usr/bin/ip")
         copy_elf("/usr/bin/tar", "/usr/bin/tar")
-        web = Path(__file__).resolve().parents[2] / "htool"
-        assets = stage / "usr/share/houzzkit-recovery"
-        assets.mkdir(parents=True)
-        for name in ("style.css", "icons.svg"):
-            shutil.copyfile(web / "web" / name, assets / name)
-        for name in ("index.html", "recovery.js"):
-            shutil.copyfile(web / "recovery-web" / name, assets / name)
+        stage_web_assets(stage)
 
 
 if __name__ == "__main__":

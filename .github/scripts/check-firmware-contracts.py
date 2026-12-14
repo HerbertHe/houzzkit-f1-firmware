@@ -4,6 +4,7 @@
 import argparse
 import json
 import re
+import runpy
 import subprocess
 import tempfile
 from pathlib import Path
@@ -123,6 +124,19 @@ printf '%s %s\\n' "$RK_PARAMETER" "$((boot * 512))"
     require(result == expected, f"Rockchip cached boot limit: expected {expected}, got {result}")
 
 
+def check_recovery_web_assets():
+    stager = runpy.run_path(str(ROOT / ".github/scripts/stage-ota-recovery.py"))
+    with tempfile.TemporaryDirectory() as directory:
+        stage = Path(directory)
+        stager["stage_web_assets"](stage)
+        assets = stage / "usr/share/houzzkit-recovery"
+        expected = {"style.css", "icons.svg", "index.html", "recovery.js"}
+        require({path.name for path in assets.iterdir()} == expected,
+                "Recovery web staging must provide all four runtime assets")
+        for name in sorted(expected):
+            require((assets / name).stat().st_size > 0, f"Recovery web asset is empty: {name}")
+
+
 def check_ota_assets(directory):
     manifest = json.loads((directory / "manifest.json").read_text())
     require(manifest.get("format") == 2 and manifest.get("purpose") == "directory-ota" and
@@ -160,6 +174,7 @@ def main():
         check_links()
         check_uboot_fit_config(ROOT)
         check_bsp_geometry()
+        check_recovery_web_assets()
         if args.ota_dir:
             check_ota_assets(args.ota_dir)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:

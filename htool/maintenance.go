@@ -275,6 +275,8 @@ func (m *maintenance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.wifi(w, r)
 	case panelConfigPath:
 		servePanelConfig(w, r)
+	case homeAssistantStatusPath:
+		serveHomeAssistantStatus(w, r)
 	case otaProgressURL:
 		m.firmwareProgress(w, r)
 	case "/api/v1/firmware/ota", "/api/v1/firmware/ota/preflight", "/api/v1/firmware/ota/stage", "/api/v1/firmware/ota/install", "/api/v1/firmware/ota/discard", "/api/v1/firmware/ota/retry-panel", "/api/v1/firmware/ota/proxy":

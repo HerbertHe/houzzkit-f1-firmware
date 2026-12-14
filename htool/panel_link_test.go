@@ -29,7 +29,7 @@ func TestPanelWorkspaceMenu(t *testing.T) {
 	render := func(installed bool) string {
 		t.Helper()
 		output.Reset()
-		if err := workspacePage.ExecuteTemplate(&output, "workspace.html", struct{ PanelInstalled bool }{installed}); err != nil {
+		if err := workspacePage.ExecuteTemplate(&output, "workspace.html", workspaceLinks{PanelInstalled: installed}); err != nil {
 			t.Fatal(err)
 		}
 		return output.String()

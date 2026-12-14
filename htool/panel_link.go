@@ -154,9 +154,14 @@ func servePanelLogin(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "暂时无法读取 1Panel 的安全入口。请确认面板安装已完成，再刷新此页。", http.StatusServiceUnavailable)
 }
 
+type workspaceLinks struct {
+	PanelInstalled   bool
+	HomeAssistantURL string
+}
+
 func serveWorkspace(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if r.Method == http.MethodGet {
-		_ = workspacePage.ExecuteTemplate(w, "workspace.html", struct{ PanelInstalled bool }{panelInstalled()})
+		_ = workspacePage.ExecuteTemplate(w, "workspace.html", workspaceLinks{PanelInstalled: panelInstalled(), HomeAssistantURL: workbenchHomeAssistantURL(r)})
 	}
 }

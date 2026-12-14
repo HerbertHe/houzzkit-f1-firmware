@@ -37,6 +37,13 @@
         <a href="/storage"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#database"></use></svg>数据与存储</a>
         <a href="/storage/ssd"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#hard-drive"></use></svg>SSD 管理</a>
         <a href="/apps"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#container"></use></svg>容器状态</a>
+        {{if .HomeAssistantURL}}
+        <a class="external-menu external-link" href="{{.HomeAssistantURL}}" target="_blank" rel="noopener noreferrer" aria-label="在新标签打开 Home Assistant" title="在新标签打开">
+          <svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#house"></use></svg>
+          <span>Home Assistant</span>
+          <svg class="action-icon external-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#external-link"></use></svg>
+        </a>
+        {{end}}
         {{if .PanelInstalled}}
         <a class="external-menu external-link" href="/1panel" target="_blank" rel="noopener noreferrer" aria-label="在新标签打开 1Panel" title="在新标签打开">
           <svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#panels-top-left"></use></svg>

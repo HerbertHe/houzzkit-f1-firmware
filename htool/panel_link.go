@@ -162,6 +162,6 @@ type workspaceLinks struct {
 func serveWorkspace(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if r.Method == http.MethodGet {
-		_ = workspacePage.ExecuteTemplate(w, "workspace.html", workspaceLinks{PanelInstalled: panelInstalled(), HomeAssistantURL: workbenchHomeAssistantURL(r)})
+		_ = workspacePage.ExecuteTemplate(w, "workspace.html", workspaceLinks{PanelInstalled: panelInstalled(), HomeAssistantURL: workbenchHomeAssistantURL(r, maintenanceProxy.Transport)})
 	}
 }

@@ -48,3 +48,31 @@ func TestOTADockerMountResolvesAliasesAndNestedMounts(t *testing.T) {
 		t.Fatal("writable bind to a stock rootfs file was accepted")
 	}
 }
+
+func TestOTAHostRuntimeDirsRequireReadOnlyCanonicalBinds(t *testing.T) {
+	run := resetMount{Target: "/run", Fstype: "tmpfs"}
+	for _, tc := range []struct {
+		source   string
+		resolved string
+		writable bool
+		mount    resetMount
+		allowed  bool
+	}{
+		{"/run/dbus", "/run/dbus", false, run, true},
+		{"/var/run/dbus", "/run/dbus", false, run, true},
+		{"/run/udev", "/run/udev", false, run, true},
+		{"/var/run/udev", "/run/udev", false, run, true},
+		{"/run/dbus", "/run/dbus", true, run, false},
+		{"/run/udev", "/run/udev", true, run, false},
+		{"/run", "/run", false, run, false},
+		{"/run/app", "/run/app", false, run, false},
+		{"/run/dbus/private", "/run/dbus/private", false, run, false},
+		{"/run/dbus", "/run/udev", false, run, false},
+		{"/run/udev", "/run/udev", false, resetMount{Target: "/run/udev", Fstype: "ext4"}, false},
+	} {
+		if got := isOTAReadOnlyHostRuntimeDir(tc.source, tc.resolved, tc.writable, tc.mount); got != tc.allowed {
+			t.Errorf("source %q resolves to %q (writable=%t) on %+v: got %t, want %t",
+				tc.source, tc.resolved, tc.writable, tc.mount, got, tc.allowed)
+		}
+	}
+}

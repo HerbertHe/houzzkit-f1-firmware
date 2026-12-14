@@ -19,6 +19,10 @@ Ubuntu 和 Armbian 的首发固件都采用 `rockchip-gpt-directory-ota-v2`。�
 - 「数据与存储 → 空间占用」显示实际 eMMC 容量和 GPT 分区占比。横条下列出容量与比例，另列共享 ext4 的可用空间、系统部署、用户数据与 OTA 暂存。
 - 「更新连接设置」允许保存 ghproxy HTTPS 前缀。留空直连 GitHub；填写后，读取 Release 清单、下载固件分卷和页面中的固件资产链接都使用该前缀。版本索引和 GitHub API 查询走直连。设置保留在 `/userdata`，恢复出厂后回到直连。请选择信任且支持资产 Range 请求的代理。
 
+如果 OTA 报告 Docker 数据目录不兼容，或提示无法保留 `log-driver` 等默认配置项，请按 [Docker 目录和日志配置救援](../guide/docker.md#救援-docker-目录和日志配置) 检查并恢复配置，然后续传 OTA。
+
+Home Assistant Container 可保留官方建议的只读绑定 `/run/dbus:/run/dbus:ro`。Zigbee2MQTT 等容器可保留只读的 `/run/udev:/run/udev:ro`。宿主机在每次启动时都重新创建这两个目录。HA 的 `/config`、数据库、自定义宿主机绑定和 Compose 文件仍需位于固件支持的持久存储上。如果当前固件还把 `/run/dbus` 当作持久数据拦截，不能把这个目录复制到 `/userdata`。不使用宿主蓝牙时，可暂时从 Compose 删除 D-Bus 绑定来完成升级，之后再按需要恢复。 [Home Assistant 蓝牙配置](https://www.home-assistant.io/integrations/bluetooth/)
+
 ## 验收构建与正式发布
 
 1. 在 `main` 手动运行两种固件的工作流，保留 `publish=false`。同一天用 `validation_sequence=0` 生成 USB 基线，用 `validation_sequence=1` 生成更高版本。两次构建均从 Actions 下载产物。

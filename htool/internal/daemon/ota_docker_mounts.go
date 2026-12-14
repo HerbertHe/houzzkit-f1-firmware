@@ -107,8 +107,25 @@ func verifyOTADockerPath(path string, writable, runtimeFiles bool, userdata rese
 		return nil
 	}
 	if runtimeFiles && (mount.Fstype == "devtmpfs" && mountedUnder(resolved, "/dev") ||
-		!writable && (mount.Fstype == "sysfs" || mount.Fstype == "proc")) {
+		!writable && (mount.Fstype == "sysfs" || mount.Fstype == "proc") ||
+		isOTAReadOnlyHostRuntimeDir(path, resolved, writable, mount)) {
 		return nil
 	}
 	return errors.New("该路径未位于受保护的 userdata，在线升级前请迁移数据并更新容器配置")
+}
+
+// D-Bus and udev recreate these endpoints under /run on each boot. Keep the
+// exception limited to the supported read-only binds, even if /run is tmpfs.
+func isOTAReadOnlyHostRuntimeDir(path, resolved string, writable bool, mount resetMount) bool {
+	if writable || mount.Target != "/run" || mount.Fstype != "tmpfs" {
+		return false
+	}
+	switch path {
+	case "/run/dbus", "/var/run/dbus":
+		return resolved == "/run/dbus"
+	case "/run/udev", "/var/run/udev":
+		return resolved == "/run/udev"
+	default:
+		return false
+	}
 }

@@ -53,6 +53,31 @@ func TestRecoverInterruptedDirectorySwitch(t *testing.T) {
 	}
 }
 
+func TestRecoverInterruptedStorageFormat(t *testing.T) {
+	m := maintenance{dir: t.TempDir()}
+	if err := os.Mkdir(filepath.Join(m.dir, "jobs"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	id, err := randomID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := maintenanceJob{ID: id, Kind: "storage-format", State: "running", Detail: "/dev/sda · 正在重建分区表"}
+	if err := m.save(job); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := m.recover(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jobs, err := m.jobs()
+	if err != nil || len(jobs) != 1 || jobs[0].State != "interrupted" ||
+		!strings.HasPrefix(jobs[0].Detail, job.Detail) || strings.Count(jobs[0].Detail, "格式化中断") != 1 {
+		t.Fatalf("unexpected format recovery record: %+v (%v)", jobs, err)
+	}
+}
+
 func TestClearOnlyManagedHistory(t *testing.T) {
 	logs := maintenanceLogs{dir: t.TempDir()}
 	logs.add("managed", "info", "task", "first event")

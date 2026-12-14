@@ -33,6 +33,7 @@ type ssdMount struct {
 
 type ssdVolume struct {
 	Name       string      `json:"name"`
+	FormatID   string      `json:"format_id,omitempty"`
 	Type       string      `json:"type"`
 	Filesystem string      `json:"filesystem"`
 	Label      string      `json:"label"`
@@ -64,10 +65,13 @@ func isSSDDisk(block removableBlock) bool {
 }
 
 func ssdDisks(blocks []removableBlock, mounts []ssdMount, sys string) []ssdDisk {
-	var volume func(removableBlock) ssdVolume
-	volume = func(block removableBlock) ssdVolume {
+	var volume func(removableBlock, removableBlock, uint64) ssdVolume
+	volume = func(disk, block removableBlock, sequence uint64) ssdVolume {
 		item := ssdVolume{Name: block.Name, Type: block.Type, Filesystem: block.FSType,
 			Label: block.Label, UUID: block.UUID, PartUUID: block.PartUUID, Size: block.Size}
+		if block.Name == disk.Name || len(block.Children) == 0 && len(formatPartitionFilesystems("ssd", disk, block)) > 0 {
+			item.FormatID = storageFormatID(disk, block, sequence)
+		}
 		for _, mount := range mounts {
 			source, _, _ := strings.Cut(mount.Source, "[")
 			// A userspace filesystem can report a virtual device number.
@@ -76,18 +80,19 @@ func ssdDisks(blocks []removableBlock, mounts []ssdMount, sys string) []ssdDisk 
 			}
 		}
 		for _, child := range block.Children {
-			item.Children = append(item.Children, volume(child))
+			item.Children = append(item.Children, volume(disk, child, sequence))
 		}
 		return item
 	}
 	disks := []ssdDisk{}
 	for _, block := range blocks {
 		if isSSDDisk(block) {
+			_, _, sequence := ssdIdentity(block, sys)
 			disks = append(disks, ssdDisk{
 				Model:  strings.TrimSpace(block.Model),
 				Table:  block.PTType,
 				Serial: textFile(filepath.Join(sys, block.Name, "device", "serial"), 128),
-				Volume: volume(block),
+				Volume: volume(block, block, sequence),
 			})
 		}
 	}
@@ -95,16 +100,7 @@ func ssdDisks(blocks []removableBlock, mounts []ssdMount, sys string) []ssdDisk 
 }
 
 func readSSDBlocks(ctx context.Context) ([]removableBlock, error) {
-	raw, err := exec.CommandContext(ctx, "/usr/bin/lsblk", "--json", "--bytes", "--tree",
-		"--output", "NAME,TYPE,PTTYPE,FSTYPE,LABEL,UUID,PARTUUID,MAJ:MIN,MODEL,SIZE,RO").Output()
-	if err != nil {
-		return nil, err
-	}
-	var inventory struct {
-		Devices []removableBlock `json:"blockdevices"`
-	}
-	err = json.Unmarshal(raw, &inventory)
-	return inventory.Devices, err
+	return storageBlocks(ctx)
 }
 
 func readSSDMounts(ctx context.Context) ([]ssdMount, error) {

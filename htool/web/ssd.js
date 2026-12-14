@@ -32,6 +32,10 @@
     const heading = [kind, "/dev/" + volume.name, volume.label].filter(Boolean).join(" · ");
     if (!wholeDisk || volume.filesystem || volume.mounts?.length) {
       row(list, heading, [formatByteSize(volume.size), volume.filesystem || "文件系统未识别"].join(" · "));
+      if (!wholeDisk && mountsKnown && volume.format_id && !volume.mounts?.length) {
+        const details = list.lastElementChild.querySelector("dd");
+        details.append(storageFormatButton(volume.format_id, "partition", volume.name, "ssd"));
+      }
       for (const mount of volume.mounts ?? []) {
         const available = mount.available === null ? "可用空间未知" : "可用 " + formatByteSize(mount.available);
         row(list, mount.target, available);
@@ -78,6 +82,11 @@
     appendCapacity(card, volume);
     if (list.childElementCount) card.append(list);
     else card.append(element("p", disk.partition_table ? "已识别分区表，暂无分区。" : "未检测到分区或可识别的文件系统。", "note"));
+    if (mountsKnown && volume.format_id && !volume.mounts?.length && !volume.children?.some((part) => part.mounts?.length)) {
+      const actions = element("footer", "", "storage-footer");
+      actions.append(storageFormatButton(volume.format_id, "rebuild", volume.name, "ssd"));
+      card.append(actions);
+    }
     return card;
   }
 
@@ -87,6 +96,7 @@
     reuse: ["复用并挂载", "plug"],
     retry: ["重试挂载", "refresh-cw"],
     forget: ["清除绑定", "x"],
+    detach: ["卸载并清除绑定", "unplug"],
   };
 
   function setupButton(action, item) {
@@ -135,10 +145,14 @@
       list.append(entry);
     }
     if (list.childElementCount) controls.append(list);
-    if (["unmounted", "missing", "pending"].includes(setup.status)) {
+    if (["unmounted", "missing", "pending"].includes(setup.status) || setup.status === "mounted" && setup.can_forget) {
       const footer = element("footer", "", "storage-footer");
-      if (setup.status !== "pending") footer.append(setupButton("retry"));
-      if (setup.can_forget) footer.append(setupButton("forget"));
+      if (setup.status === "mounted") {
+        footer.append(setupButton("detach"));
+      } else {
+        if (setup.status !== "pending") footer.append(setupButton("retry"));
+        if (setup.can_forget) footer.append(setupButton("forget"));
+      }
       if (footer.childElementCount) controls.append(footer);
     }
   }
@@ -153,6 +167,7 @@
       reuse: "将 " + device + " 挂载到 /mnt/ssd，并保留现有文件。",
       retry: "重新核对已绑定的 SSD 并挂载到 /mnt/ssd。",
       forget: "清除本机保存的 SSD 绑定。盘上的文件不会被删除。",
+      detach: "卸载 SSD 并清除本机绑定，保留 SSD 文件。请先停止访问该盘的程序。",
     }[action];
     const id = item?.id ?? lastSetup.binding_id;
     const password = await authorizeMaintenance(description);
@@ -173,7 +188,8 @@
       }
       const result = await response.json();
       if (!response.ok || !result.ok) throw new Error(result.error || "SSD 操作未完成。");
-      feedback.textContent = action === "forget" ? "已清除 SSD 绑定。" : "SSD 已挂载到 /mnt/ssd。";
+      feedback.textContent = action === "detach" ? "SSD 已卸载，绑定已清除。" :
+        action === "forget" ? "已清除 SSD 绑定。" : "SSD 已挂载到 /mnt/ssd。";
     } catch (error) {
       feedback.textContent = error.message || "暂时无法确认结果，请查看 SSD 状态。";
     } finally {

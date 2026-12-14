@@ -507,7 +507,7 @@ html:has(> .workbench) { overflow: hidden; }
 #container-log-dialog::backdrop { background: rgb(25 19 15 / .52); }
 #container-log-dialog #container-log-name { margin-bottom: 0; }
 #container-log-dialog pre { min-height: 8rem; }
-#maintenance-auth {
+#maintenance-auth, #storage-format-dialog {
   width: min(calc(100% - 32px), 460px);
   padding: 0;
   border: 0;
@@ -515,7 +515,7 @@ html:has(> .workbench) { overflow: hidden; }
   background: var(--panel);
   color: var(--ink);
 }
-#maintenance-auth::backdrop { background: rgb(25 19 15 / .52); }
+#maintenance-auth::backdrop, #storage-format-dialog::backdrop { background: rgb(25 19 15 / .52); }
 
 @media (max-width: 840px) {
   .workbench { grid-template-columns: 190px minmax(0, 1fr); }

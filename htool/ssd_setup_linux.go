@@ -166,7 +166,7 @@ func lockSSDMount() (func(), error) {
 
 func applySSDAction(ctx context.Context, action, id string) error {
 	var interruptedMigration bool
-	if action == "forget" {
+	if action == "forget" || action == "detach" {
 		state, err := readSSDMigration()
 		if err != nil {
 			return err
@@ -186,7 +186,7 @@ func applySSDAction(ctx context.Context, action, id string) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if (action == "retry" || action == "forget") && ssdBindingID(binding) != id {
+	if (action == "retry" || action == "forget" || action == "detach") && ssdBindingID(binding) != id {
 		return errors.New("SSD 绑定已变化，请刷新后重试")
 	}
 	if action == "retry" {
@@ -199,10 +199,38 @@ func applySSDAction(ctx context.Context, action, id string) error {
 	if err != nil {
 		return errors.New("无法核对当前挂载，未执行操作")
 	}
+	if action == "detach" {
+		if binding.Pending || binding.Disk == "" {
+			return errors.New("没有可卸载的已绑定 SSD")
+		}
+		part, _, err := findBoundSSD(ctx, binding, false)
+		mount, occupied := ssdTargetMount(mounts)
+		if err != nil || !occupied || !ssdMountMatches(mount, part) {
+			return errors.New("无法确认已绑定 SSD 的挂载")
+		}
+		for _, current := range mounts {
+			if current.DevNumber == mount.DevNumber && current.ID != mount.ID {
+				return errors.New("SSD 仍有其他挂载，请解除占用后重试")
+			}
+		}
+		if err := checkFormatContainerReferences(ctx, storageFormatPlan{disk: part, target: part}, mounts); err != nil {
+			return err
+		}
+		// Maintenance has a private mount namespace. Unmount in PID 1's
+		// namespace after verifying the exact source and all runtime binds.
+		if err := ssdCommand(ctx, "", "/usr/bin/nsenter", "--mount=/proc/1/ns/mnt", "--",
+			"/usr/bin/umount", "--", ssdTarget); err != nil {
+			return errors.New("SSD 仍被使用，未卸载或清除绑定")
+		}
+		mounts, err = readSSDMounts(ctx)
+		if err != nil {
+			return err
+		}
+	}
 	if _, occupied := ssdTargetMount(mounts); occupied {
 		return errors.New("/mnt/ssd 已有挂载，未执行操作")
 	}
-	if action == "forget" {
+	if action == "forget" || action == "detach" {
 		if interruptedMigration {
 			// eMMC is authoritative again. Drop only the uncommitted
 			// record, leaving any staged files on the disconnected SSD.

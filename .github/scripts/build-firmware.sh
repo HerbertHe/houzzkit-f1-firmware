@@ -260,11 +260,11 @@ sudo bash "$PWD/htool/install-rootfs.sh" "$rootfs_tree" \
   "$RUNNER_TEMP/htoold-arm64" "$RUNNER_TEMP/htoold-pam-arm64" fresh "$RUNNER_TEMP/htool-ota-arm64" "$storage_profile"
 
 # Verify runtime dependencies before sealing either rootfs.
-for executable in docker dockerd containerd ctr rsync sync findmnt lsblk getfacl ip ss python3 resolvectl udisksctl udevadm mount bluetoothctl zstd tar df du; do
+for executable in docker dockerd containerd ctr rsync sync findmnt lsblk getfacl ip ss python3 resolvectl udisksctl udevadm mount bluetoothctl zstd tar df du nsenter umount; do
   [[ -x "$rootfs_tree/usr/bin/$executable" ]] ||
     fail "Missing executable in $flavor rootfs: /usr/bin/$executable"
 done
-for executable in sfdisk wipefs blkid mkfs.ext4 e2fsck; do
+for executable in sfdisk wipefs blkid mkfs.ext4 mkfs.fat mkfs.exfat e2fsck; do
   [[ -x "$rootfs_tree/usr/sbin/$executable" ]] ||
     fail "Missing SSD executable in $flavor rootfs: /usr/sbin/$executable"
 done

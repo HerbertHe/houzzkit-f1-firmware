@@ -11,6 +11,7 @@
   <script src="/wifi.js" defer></script>
   <script src="/serial.js" defer></script>
   <script src="/maintenance.js" defer></script>
+  <script src="/storage-format.js" defer></script>
   <script src="/removable.js" defer></script>
   <script src="/ssd.js" defer></script>
   <script src="/firmware.js" defer></script>
@@ -321,6 +322,7 @@ devices:
         <article class="account">
           <h2><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#container"></use></svg>容器数据位置</h2>
           <dl id="ssd-runtime" class="hardware-rows ssd-runtime"></dl>
+          <ul id="ssd-format-jobs" class="note" aria-live="polite" hidden></ul>
         </article>
         <article class="account">
           <h2><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#container"></use></svg>Docker 数据迁移</h2>
@@ -428,6 +430,31 @@ devices:
           <footer><button type="button" id="log-more" hidden class="action-button icon-button" title="加载更多" aria-label="加载更多"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#chevron-down"></use></svg></button></footer>
         </article>
       </section>
+      <dialog id="storage-format-dialog" aria-labelledby="storage-format-title">
+        <h2 id="storage-format-title"></h2>
+        <label for="storage-format-filesystem">文件系统</label>
+        <select id="storage-format-filesystem"><option value="exfat">exFAT</option><option value="vfat">FAT32</option><option value="ext4">ext4</option></select>
+        <div id="storage-format-table-row" hidden>
+          <label for="storage-format-table">分区表</label>
+          <select id="storage-format-table"><option value="gpt">GPT</option><option value="dos">MBR</option></select>
+        </div>
+        <label for="storage-format-label">卷标（可选）</label>
+        <input id="storage-format-label" maxlength="11" autocomplete="off">
+        <ul id="storage-format-details"></ul>
+        <p id="storage-format-status" class="note" role="status"></p>
+        <div id="storage-format-confirmation" hidden>
+          <label><input type="checkbox" id="storage-format-backup"> 已备份需要保留的数据</label>
+          <div id="storage-format-phrase-row" hidden>
+            <label for="storage-format-phrase">输入「清空整盘」</label>
+            <input id="storage-format-phrase" autocomplete="off">
+          </div>
+        </div>
+        <footer>
+          <button type="button" id="storage-format-close" class="action-button">关闭</button>
+          <button type="button" id="storage-format-preview" class="action-button">预览</button>
+          <button type="button" id="storage-format-confirm" class="action-button primary" disabled>确认格式化</button>
+        </footer>
+      </dialog>
       <dialog id="maintenance-auth">
         <article class="account">
           <h2><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#key-round"></use></svg>验证管理员身份</h2>

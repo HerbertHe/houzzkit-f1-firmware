@@ -308,7 +308,7 @@ func (m *maintenance) setupSSD(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch request.Action {
-	case "initialize", "resume", "reuse", "retry", "forget":
+	case "initialize", "resume", "reuse", "retry", "forget", "detach":
 		if !ssdKey.MatchString(request.ID) {
 			maintenanceError(w, errors.New("无效的 SSD 目标"))
 			return
@@ -334,7 +334,7 @@ func (m *maintenance) setupSSD(w http.ResponseWriter, r *http.Request) {
 	}
 	details := map[string]string{
 		"initialize": "初始化 SSD", "resume": "继续初始化 SSD", "reuse": "复用 ext4 分区",
-		"retry": "重试挂载 SSD", "forget": "清除 SSD 绑定",
+		"retry": "重试挂载 SSD", "forget": "清除 SSD 绑定", "detach": "卸载 SSD 并清除绑定",
 	}
 	job := maintenanceJob{ID: jobID, Kind: "ssd-setup", State: "running", Detail: details[request.Action]}
 	if err := m.save(job); err != nil {

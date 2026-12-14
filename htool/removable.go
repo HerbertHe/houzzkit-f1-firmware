@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -22,36 +21,43 @@ var removableMMC = regexp.MustCompile(`^mmcblk[0-9]+$`)
 var removablePartitionName = regexp.MustCompile(`^(sd[a-z]+[0-9]+|mmcblk[0-9]+p[0-9]+)$`)
 
 type removableBlock struct {
-	Name      string           `json:"name"`
-	Type      string           `json:"type"`
-	Transport string           `json:"tran"`
-	PTType    string           `json:"pttype"`
-	FSType    string           `json:"fstype"`
-	Label     string           `json:"label"`
-	UUID      string           `json:"uuid"`
-	PartUUID  string           `json:"partuuid"`
-	DevNumber string           `json:"maj:min"`
-	Model     string           `json:"model"`
-	Size      int64            `json:"size"`
-	ReadOnly  bool             `json:"ro"`
-	Mounts    []*string        `json:"mountpoints"`
-	Children  []removableBlock `json:"children"`
+	Name       string           `json:"name"`
+	Type       string           `json:"type"`
+	Transport  string           `json:"tran"`
+	PTType     string           `json:"pttype"`
+	PTUUID     string           `json:"ptuuid"`
+	PartType   string           `json:"parttype"`
+	PartLabel  string           `json:"partlabel"`
+	FSType     string           `json:"fstype"`
+	Label      string           `json:"label"`
+	UUID       string           `json:"uuid"`
+	PartUUID   string           `json:"partuuid"`
+	DevNumber  string           `json:"maj:min"`
+	Model      string           `json:"model"`
+	Size       int64            `json:"size"`
+	SectorSize int64            `json:"log-sec"`
+	ReadOnly   bool             `json:"ro"`
+	Mounts     []*string        `json:"mountpoints"`
+	Children   []removableBlock `json:"children"`
 }
 
 type removableVolume struct {
-	Name       string   `json:"name"`
-	ID         string   `json:"id"`
-	FSType     string   `json:"filesystem"`
-	Label      string   `json:"label"`
-	Size       int64    `json:"size"`
-	ReadOnly   bool     `json:"read_only"`
-	Mounts     []string `json:"mounts"`
-	CanMount   bool     `json:"can_mount"`
-	CanUnmount bool     `json:"can_unmount"`
+	Name              string   `json:"name"`
+	ID                string   `json:"id"`
+	FormatID          string   `json:"format_id,omitempty"`
+	FormatFilesystems []string `json:"format_filesystems,omitempty"`
+	FSType            string   `json:"filesystem"`
+	Label             string   `json:"label"`
+	Size              int64    `json:"size"`
+	ReadOnly          bool     `json:"read_only"`
+	Mounts            []string `json:"mounts"`
+	CanMount          bool     `json:"can_mount"`
+	CanUnmount        bool     `json:"can_unmount"`
 }
 
 type removableDisk struct {
 	ID         string            `json:"id"`
+	FormatID   string            `json:"format_id,omitempty"`
 	CanUnmount bool              `json:"can_unmount"`
 	InUse      bool              `json:"in_use"`
 	Name       string            `json:"name"`
@@ -93,18 +99,11 @@ func removableMountPath(path string) bool {
 }
 
 func removableInventory(ctx context.Context) ([]removableDisk, error) {
-	raw, err := exec.CommandContext(ctx, "/usr/bin/lsblk", "--json", "--bytes", "--tree",
-		"--output", "NAME,TYPE,TRAN,FSTYPE,LABEL,UUID,PARTUUID,MAJ:MIN,MODEL,SIZE,RO,MOUNTPOINTS").Output()
+	blocks, err := storageBlocks(ctx)
 	if err != nil {
 		return nil, errors.New("无法读取可移动存储")
 	}
-	var inventory struct {
-		Devices []removableBlock `json:"blockdevices"`
-	}
-	if err := json.Unmarshal(raw, &inventory); err != nil {
-		return nil, errors.New("无法解析可移动存储")
-	}
-	return removableDisks(inventory.Devices, "/sys/class/block"), nil
+	return removableDisks(blocks, "/sys/class/block"), nil
 }
 
 func removableDisks(blocks []removableBlock, sys string) []removableDisk {
@@ -117,7 +116,7 @@ func removableDisks(blocks []removableBlock, sys string) []removableDisk {
 		seq, _ := strconv.ParseUint(textFile(filepath.Join(sys, block.Name, "diskseq"), 24), 10, 64)
 		diskID := sha256.Sum256(fmt.Appendf(nil, "%s\x00%d\x00%s", block.Name, seq, block.DevNumber))
 		diskHolders, err := os.ReadDir(filepath.Join(sys, block.Name, "holders"))
-		disk := removableDisk{ID: hex.EncodeToString(diskID[:]), Name: block.Name, Kind: kind,
+		disk := removableDisk{ID: hex.EncodeToString(diskID[:]), FormatID: storageFormatID(block, block, seq), Name: block.Name, Kind: kind,
 			Model: strings.TrimSpace(block.Model), Size: block.Size, Volumes: []removableVolume{},
 			InUse: err != nil || len(diskHolders) != 0}
 		hasMount, allManaged := false, true
@@ -154,7 +153,15 @@ func removableDisks(blocks []removableBlock, sys string) []removableDisk {
 				hasMount = true
 				allManaged = allManaged && canUnmount
 			}
-			disk.Volumes = append(disk.Volumes, removableVolume{
+			formatID := ""
+			var filesystems []string
+			if device.Type == "part" && !dependent {
+				filesystems = formatPartitionFilesystems(kind, block, device)
+				if len(filesystems) > 0 {
+					formatID = storageFormatID(block, device, seq)
+				}
+			}
+			disk.Volumes = append(disk.Volumes, removableVolume{FormatID: formatID, FormatFilesystems: filesystems,
 				Name: device.Name, ID: hex.EncodeToString(id[:]), FSType: device.FSType, Label: device.Label,
 				Size: device.Size, ReadOnly: device.ReadOnly, Mounts: mounts,
 				CanMount:   safe && len(mounts) == 0 && removableFilesystem(device.FSType),

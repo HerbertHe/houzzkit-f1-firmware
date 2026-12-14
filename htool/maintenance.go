@@ -148,6 +148,13 @@ func (m *maintenance) recover() error {
 	for i, job := range jobs {
 		switch job.State {
 		case "running", "transferring", "queued":
+			if job.Kind == "storage-format" {
+				job.State, job.Detail = "interrupted", job.Detail+"。格式化中断，请检查磁盘并重新预览。"
+				if err := m.save(job); err != nil {
+					return err
+				}
+				continue
+			}
 			if job.Kind == "ssd-setup" || job.Kind == "ssd-migration" {
 				job.State, job.Detail = "interrupted", "SSD 操作中断，请在 SSD 管理页核对状态后继续。"
 				if err := m.save(job); err != nil {
@@ -256,6 +263,8 @@ func (m *maintenance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case ssdMigrationURL, ssdMigrationURL + "/operate":
 		m.handleSSDMigration(w, r, owner)
+	case storageFormatURL, storageFormatURL + "/operate":
+		m.formatStorage(w, r, owner)
 	case ssdSetupURL:
 		m.setupSSD(w, r)
 	case ssdInventoryURL:

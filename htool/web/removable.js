@@ -73,14 +73,17 @@ if (location.pathname === "/storage") {
           action.addEventListener("click", () => operate(volume, false));
           controls.append(action);
         }
+        if (volume.format_id) {
+          controls.append(storageFormatButton(volume.format_id, "partition", volume.name, disk.kind, busy || disk.in_use, volume.format_filesystems, volume.filesystem));
+        }
         row.append(name, controls);
         volumes.append(row);
       }
       if (disk.volumes.length) group.append(volumes);
       else group.append(fill("p", "没有可用分区", "note"));
       const mounted = disk.volumes.some((volume) => volume.mounts.length);
+      const actions = fill("footer", "", "removable-footer");
       if (mounted || disk.in_use) {
-        const actions = fill("footer", "", "removable-footer");
         const detach = fill("button", "", "action-button storage-action");
         detach.type = "button";
         detach.disabled = busy || !disk.can_unmount;
@@ -88,8 +91,9 @@ if (location.pathname === "/storage") {
         detach.append(icon("unplug"), "卸载整盘");
         detach.addEventListener("click", () => operate(disk, true));
         actions.append(fill("p", disk.can_unmount ? "卸载后即可拔出" : "设备仍被系统或程序使用", "note"), detach);
-        group.append(actions);
       }
+      if (disk.format_id) actions.append(storageFormatButton(disk.format_id, "rebuild", disk.name, disk.kind, busy || disk.in_use));
+      if (actions.childElementCount) group.append(actions);
       groups.append(group);
     }
     list.replaceChildren(groups);

@@ -19,6 +19,8 @@ type maintenanceRoute struct {
 }
 
 var maintenanceRoutes = map[string]maintenanceRoute{
+	otaRuntimeRepairURL:                 {method: "POST", password: true, transfer: true},
+	otaDockerPlanURL:                    {method: "GET"},
 	mcpURL:                              {method: "GET"},
 	mcpURL + "/operate":                 {method: "POST", password: true},
 	ssdMigrationURL:                     {method: "GET", transfer: true},

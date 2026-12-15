@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+
+	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/otarecovery"
 )
 
 func prepareDirectoryIdentity(value, previous string) error {
@@ -27,6 +29,11 @@ func prepareDirectoryIdentity(value, previous string) error {
 	}
 	oldEtc := filepath.Join(oldRoot, "etc")
 	root := filepath.Join(deployments, ".candidate-"+value)
+	if resetPending(sharedIdentityRoot + "/ota-apps-ssd") {
+		if err := trustedIdentityRecord(filepath.Join(root, "usr/lib/systemd/system/docker.service.d/65-houzzkit-ota-runtime.conf"), false); err != nil {
+			return errors.New("目标固件未提供已登记 SSD 应用目录的启动保护")
+		}
+	}
 	if err := checkSSDDeploymentSupport(root); err != nil {
 		return err
 	}
@@ -55,9 +62,35 @@ func prepareDirectoryIdentity(value, previous string) error {
 	if err != nil {
 		return err
 	}
-	docker, err := dockerOTAChanges(oldEtc)
-	if err != nil {
-		return err
+	reason := os.Getenv("HTOOL_OTA_RUNTIME_REASON")
+	manual := os.Getenv("HTOOL_OTA_RUNTIME_MANUAL") == "true"
+	oldIDText := os.Getenv("HTOOL_OTA_RUNTIME_PREVIOUS")
+	if previous != "" {
+		oldIDText = previous
+		if hold, err := otarecovery.ReadRuntimeHold(oldRoot, otarecovery.RuntimeHoldPath); err == nil {
+			reason, manual = hold.Reason, hold.Manual
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	docker, dockerErr := dockerOTAChanges(oldEtc)
+	if reason == "" && dockerErr != nil {
+		return dockerErr
+	}
+	if oldIDText != "" {
+		oldID, err := strconv.ParseUint(oldIDText, 10, 64)
+		if err != nil || oldID == 0 || oldID >= seq || strconv.FormatUint(oldID, 10) != oldIDText {
+			return errors.New("invalid directory OTA runtime handover")
+		}
+		if reason != "" {
+			if err := writeCandidateRuntimeHold(root, oldRoot, oldID, seq, reason, manual); err != nil {
+				return err
+			}
+		} else if err := carryOTARuntimeCleanup(root, oldRoot, oldID, seq); err != nil {
+			return err
+		}
+	} else if reason != "" {
+		return errors.New("missing OTA runtime source deployment")
 	}
 	for _, db := range otaDatabases {
 		if err := trustedIdentityRecord(filepath.Join(etc, db.name), false); err != nil {
@@ -95,8 +128,10 @@ func prepareDirectoryIdentity(value, previous string) error {
 	if err := restoreOTANetwork(etc, filepath.Join(dir, "network.json")); err != nil {
 		return err
 	}
-	if err := restoreDockerOTASettings(etc); err != nil {
-		return err
+	if dockerErr == nil {
+		if err := restoreDockerOTASettings(etc); err != nil {
+			return err
+		}
 	}
 	// Offline web repair keeps application data and reinstalls the stock system.
 	if previous != "" {

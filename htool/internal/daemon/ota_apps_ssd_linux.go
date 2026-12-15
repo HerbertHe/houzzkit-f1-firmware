@@ -1,0 +1,127 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"golang.org/x/sys/unix"
+)
+
+const otaAppsSSDPath = "/mnt/ssd/apps"
+const otaAppsSSDRecord = sharedIdentityRoot + "/ota-apps-ssd"
+
+func verifiedOTAAppsSSD(ctx context.Context, registered bool) error {
+	binding, err := readSSDBinding(ssdBindingPath())
+	if err != nil || binding.Pending {
+		return errors.New("请先绑定并挂载 SSD")
+	}
+	if registered {
+		if err := trustedIdentityRecord(otaAppsSSDRecord, true); err != nil {
+			return err
+		}
+		id, err := os.ReadFile(otaAppsSSDRecord)
+		if err != nil || strings.TrimSpace(string(id)) != ssdBindingID(binding) {
+			return errors.New("应用 SSD 与登记的绑定不符")
+		}
+	}
+	part, _, err := findBoundSSD(ctx, binding, false)
+	if err != nil {
+		return err
+	}
+	if err := verifySSDMount(ctx, part, "应用 SSD 未就绪"); err != nil {
+		return err
+	}
+	if registered && !realDirectory(otaAppsSSDPath) {
+		return errors.New("SSD 应用目录不可用")
+	}
+	return nil
+}
+
+func registerOTAAppsSSD(ctx context.Context) error {
+	if err := verifiedOTAAppsSSD(ctx, false); err != nil {
+		return err
+	}
+	mounts, err := readSSDMounts(ctx)
+	if err != nil {
+		return err
+	}
+	target, ok := ssdTargetMount(mounts)
+	if !ok {
+		return errors.New("无法核对 SSD 挂载")
+	}
+	binding, err := readSSDBinding(ssdBindingPath())
+	if err != nil {
+		return err
+	}
+	disk, _, err := findBoundSSD(ctx, binding, false)
+	if err != nil || !ssdMountMatches(target, disk) {
+		return errors.New("SSD 已变化，请重新核对")
+	}
+	pinned, err := openSSDPinnedDir(ssdTarget, target.ID.String())
+	if err != nil {
+		return err
+	}
+	defer pinned.Close()
+	if err := unix.Mkdirat(int(pinned.Fd()), "apps", 0750); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	fd, err := unix.Openat(int(pinned.Fd()), "apps", unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return errors.New("SSD 应用目录不可用或包含符号链接")
+	}
+	unix.Close(fd)
+
+	if err := verifiedOTAAppsSSD(ctx, false); err != nil {
+		return err
+	}
+	return atomicWrite(otaAppsSSDRecord, []byte(ssdBindingID(binding)+"\n"))
+}
+
+func otaAppsSSDMount(ctx context.Context, mounts []resetMount) (resetMount, error) {
+	if !resetPending(otaAppsSSDRecord) {
+		return resetMount{}, nil
+	}
+	if err := verifiedOTAAppsSSD(ctx, true); err != nil {
+		return resetMount{}, err
+	}
+	// Accept the top-level verified mount only. Individual nested mounts
+	// do not inherit the applications directory's trust.
+	mount := coveringMount(otaAppsSSDPath, mounts)
+	if mount.Target != ssdTarget || mount.Fstype != "ext4" {
+		return resetMount{}, errors.New("无法核对 SSD 应用目录的挂载")
+	}
+	return mount, nil
+}
+
+func ensureOTAAppsSSD(ctx context.Context) error {
+	if !resetPending(otaAppsSSDRecord) {
+		return nil
+	}
+	return verifiedOTAAppsSSD(ctx, true)
+}
+
+func resumeOTAAppsSSD(ctx context.Context) error {
+	if !resetPending(otaAppsSSDRecord) || resetPending("/etc/htool/ota-runtime-hold.json") {
+		return nil
+	}
+	if err := ensureOTAAppsSSD(ctx); err != nil {
+		return err
+	}
+	if runningServiceProcess(ctx, "docker.service", "dockerd") != "" {
+		return nil
+	}
+	return exec.CommandContext(ctx, "/usr/bin/systemctl", "--no-block", "start", "containerd.service", "docker.socket", "docker.service").Run()
+}
+
+func watchOTAAppsSSD(ctx context.Context) error {
+	if ensureOTAAppsSSD(ctx) == nil {
+		return nil
+	}
+	return stopLostSSDRuntime(ctx)
+}
+
+func isOTAAppsPath(path string) bool { return mountedUnder(filepath.Clean(path), otaAppsSSDPath) }

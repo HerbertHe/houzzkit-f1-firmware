@@ -76,7 +76,7 @@ func readMCPSSDTarget(path string) mcpSSDTarget {
 	return mcpSSDTarget{id: id, uuid: binding.UUID, revision: fmt.Sprintf("%x", sha256.Sum256([]byte(record)))}
 }
 
-func pendingMCPMaintenance(dir string) bool {
+func pendingOTAOrRestore(dir string) bool {
 	return resetPending("/userdata/.houzzkit-ota-control/task.json") ||
 		resetPending(filepath.Join(dir, "restore-transaction.json"))
 }
@@ -229,7 +229,7 @@ func executeMCP(ctx context.Context, id string, call mcpCall) (map[string]any, e
 		if unlock != nil {
 			defer unlock()
 		}
-		if prepErr == nil && pendingMCPMaintenance(m.dir) {
+		if prepErr == nil && pendingOTAOrRestore(m.dir) {
 			prepErr = errMaintenanceBusy
 		}
 		if prepErr == nil && call.Tool == "retry_ssd_mount" {

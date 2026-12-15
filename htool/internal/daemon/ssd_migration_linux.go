@@ -111,8 +111,16 @@ func ssdDeviceSequence(device string) (uint64, error) {
 // Reconcile the optional disk outside the normal boot and OTA health paths.
 func watchSSDRuntime() error {
 	state, err := readSSDMigration()
-	if err != nil || state.State != "active" {
+	if err != nil {
 		return err
+	}
+	if state.State != "active" {
+		if !resetPending(otaAppsSSDRecord) {
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 7*time.Second)
+		defer cancel()
+		return watchOTAAppsSSD(ctx)
 	}
 	unlock, err := lockSSDMount()
 	if errors.Is(err, errMaintenanceBusy) {
@@ -253,6 +261,14 @@ func ssdPrepareRuntime(component string, checkOnly bool) error {
 	if !slices.Contains(ssdStoreNames, component) {
 		return errors.New("unknown runtime component")
 	}
+	if !checkOnly && resetPending(otaAppsSSDRecord) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := ensureOTAAppsSSD(ctx)
+		cancel()
+		if err != nil {
+			return err
+		}
+	}
 	state, err := readSSDMigration()
 	if err != nil {
 		return err
@@ -279,8 +295,11 @@ func ssdPrepareRuntime(component string, checkOnly bool) error {
 
 func mountSSDStores(ctx context.Context) error {
 	state, err := readSSDMigration()
-	if err != nil || state.State != "active" {
+	if err != nil {
 		return err
+	}
+	if state.State != "active" {
+		return resumeOTAAppsSSD(ctx)
 	}
 	mounts, err := readSSDMounts(ctx)
 	if err != nil {

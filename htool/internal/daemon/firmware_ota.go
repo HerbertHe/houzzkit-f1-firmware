@@ -105,6 +105,8 @@ func (m *maintenance) firmwareOTA(w http.ResponseWriter, r *http.Request) {
 		}
 		reply := map[string]any{"provisioned": provisioned, "stagedVersion": staged.Version, "pending": pending,
 			"last": last, "panel": panel, "panelLast": panelLast, "retryPanel": retryPanel, "directory": directory}
+		reply["runtimeHeld"] = resetPending(otarecovery.RuntimeHoldPath)
+		reply["runtimeCleanup"] = resetPending(otarecovery.RuntimeCleanupPath)
 		prefix, err := fwcheck.ReadProxyPrefix()
 		reply["proxyPrefix"] = prefix
 		if err != nil {

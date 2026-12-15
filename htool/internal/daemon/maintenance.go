@@ -129,6 +129,9 @@ func (m *maintenance) jobs() ([]maintenanceJob, error) {
 }
 
 func (m *maintenance) recover() error {
+	if err := os.Remove(filepath.Join(m.dir, otaDockerValidationName)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	if err := recoverTransaction(filepath.Join(m.dir, "restore-transaction.json")); err != nil {
 		return err
 	}
@@ -146,6 +149,12 @@ func (m *maintenance) recover() error {
 		return err
 	}
 	for i, job := range jobs {
+		if (job.Kind == "ota-repair-copy" || job.Kind == "ota-repair-docker") && (job.State == "cleanup-pending" || job.State == "running" || job.State == "publishing") {
+			if err := m.recoverOTACopy(job); err != nil {
+				return err
+			}
+			continue
+		}
 		switch job.State {
 		case "running", "transferring", "queued":
 			if job.Kind == "storage-format" {
@@ -280,6 +289,10 @@ func (m *maintenance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		servePanelConfig(w, r)
 	case homeAssistantStatusPath:
 		serveHomeAssistantStatus(w, r)
+	case otaRuntimeRepairURL:
+		m.operateOTARuntimeRepair(w, r)
+	case otaDockerPlanURL:
+		m.serveOTADockerRepairPlan(w, r)
 	case otaProgressURL:
 		m.firmwareProgress(w, r)
 	case "/api/v1/firmware/ota", "/api/v1/firmware/ota/preflight", "/api/v1/firmware/ota/stage", "/api/v1/firmware/ota/install", "/api/v1/firmware/ota/discard", "/api/v1/firmware/ota/retry-panel", "/api/v1/firmware/ota/proxy":

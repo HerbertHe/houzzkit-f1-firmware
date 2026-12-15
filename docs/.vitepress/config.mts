@@ -56,6 +56,7 @@ export default defineConfig({
         { text: '变更记录', link: '/reference/changelog' },
         { text: '许可证', link: '/reference/license' },
         { text: 'SSD 管理计划', link: '/roadmap/ssd' },
+        { text: 'OTA 受管修复计划', link: '/roadmap/managed-ota-repair' },
         { text: '历史 OTA 设计', link: '/roadmap/historical-ota' }
       ]}
     ],

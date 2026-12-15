@@ -453,11 +453,15 @@ func confirmDevice() error {
 				return fmt.Errorf("cannot persist SSD container recovery: %w: %s", err, out)
 			}
 		}
-		// Queue the resume unit explicitly. Docker may already have started
-		// after the boot-control commit, before the recovery list was saved.
-		if err := exec.CommandContext(ctx, "/usr/bin/systemctl", "--no-block", "start",
-			"containerd.service", "docker.socket", "docker.service", "htool-ssd-resume.service").Run(); err != nil {
-			return fmt.Errorf("failed to queue confirmed container runtime startup: %w", err)
+		if _, err := os.Lstat(otarecovery.RuntimeHoldPath); errors.Is(err, os.ErrNotExist) {
+			// Queue the resume unit explicitly. Docker may already have started
+			// after the boot-control commit, before the recovery list was saved.
+			if err := exec.CommandContext(ctx, "/usr/bin/systemctl", "--no-block", "start",
+				"containerd.service", "docker.socket", "docker.service", "htool-ssd-resume.service").Run(); err != nil {
+				return fmt.Errorf("failed to queue confirmed container runtime startup: %w", err)
+			}
+		} else if err != nil {
+			return err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -553,8 +557,24 @@ func cleanCompletedTask(installed fwcheck.Metadata, current otarecovery.BootReco
 		if obsolete == 0 || obsolete == current.ConfirmedSequence {
 			return errors.New("refusing to remove active directory OTA deployment")
 		}
-		if err := removeCandidateDirectories(disk, obsolete, false); err != nil {
-			return err
+		hold, holdErr := otarecovery.ReadRuntimeHold("/", otarecovery.RuntimeHoldPath)
+		if holdErr != nil && !errors.Is(holdErr, os.ErrNotExist) {
+			return holdErr
+		}
+		if holdErr == nil && hold.Deployment != current.ConfirmedSequence {
+			return errors.New("OTA runtime hold does not match the running deployment")
+		}
+		cleanup, cleanupErr := otarecovery.ReadRuntimeHold("/", otarecovery.RuntimeCleanupPath)
+		if cleanupErr != nil && !errors.Is(cleanupErr, os.ErrNotExist) {
+			return cleanupErr
+		}
+		if cleanupErr == nil && cleanup.Deployment != current.ConfirmedSequence {
+			return errors.New("OTA runtime cleanup does not match current deployment")
+		}
+		if !candidate || (!hold.Protects(obsolete) && !cleanup.Protects(obsolete)) {
+			if err := removeCandidateDirectories(disk, obsolete, false); err != nil {
+				return err
+			}
 		}
 	}
 	if task.Result != "handoff-interrupted" || installed.Layout == otabundle.DirectoryLayout {

@@ -350,6 +350,13 @@ func run(args []string) error {
 			return errors.New("confirm-device takes no options")
 		}
 		return confirmDevice()
+	case "prune-runtime-repair":
+		flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
+		id := flags.Uint64("deployment", 0, "confirmed deployment")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		return pruneRuntimeRepair(*id)
 	case "discard-device", "prune-device":
 		if len(args) != 1 {
 			return fmt.Errorf("%s takes no options", args[0])

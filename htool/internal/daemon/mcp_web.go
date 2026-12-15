@@ -88,7 +88,7 @@ func (m *maintenance) applyMCPChange(path string, input mcpChange, actor string)
 			return err
 		}
 		defer unlock()
-		if pendingMCPMaintenance(m.dir) {
+		if pendingOTAOrRestore(m.dir) {
 			return errMaintenanceBusy
 		}
 		if input.Action == "approve" {

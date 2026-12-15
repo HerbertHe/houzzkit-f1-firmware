@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 type otaContainer struct {
 	Name   string
+	State  struct{ Running bool }
 	Mounts []struct {
 		Type, Source string
 		RW           bool
@@ -22,6 +24,16 @@ type otaContainer struct {
 }
 
 func checkDockerOTAMounts(ctx context.Context) error {
+	var blockers []error
+	err := inspectDockerOTAMounts(ctx, false, true, func(item otaDockerData) {
+		if item.State == "review" {
+			blockers = append(blockers, fmt.Errorf("%s 的 %q：%s", item.Name, item.Path, item.Detail))
+		}
+	})
+	return errors.Join(err, errors.Join(blockers...))
+}
+
+func inspectDockerOTAMounts(ctx context.Context, projects, dockerRunning bool, emit func(otaDockerData)) error {
 	mounts, err := readResetMounts(ctx, "--task", "1")
 	if err != nil {
 		return err
@@ -32,17 +44,50 @@ func checkDockerOTAMounts(ctx context.Context) error {
 	}
 	ssdMounts, err := activeSSDMounts(mounts)
 	if err != nil {
-		return err
+		if !projects {
+			return err
+		}
+		emit(otaDockerData{Name: "SSD 存储", State: "review", Detail: err.Error()})
+	}
+	apps, appsErr := otaAppsSSDMount(ctx, mounts)
+	if appsErr != nil {
+		if !projects {
+			return appsErr
+		}
+		emit(otaDockerData{Name: "SSD 应用数据", State: "review", Detail: appsErr.Error()})
+	} else if apps.Target != "" {
+		ssdMounts = append(ssdMounts, apps)
+	}
+	check := func(name, path string, writable, runtimeFiles bool) bool {
+		item := otaDockerData{Name: name, Path: path, State: "protected"}
+		if err := verifyOTADockerPath(path, writable, runtimeFiles, userdata, mounts, ssdMounts...); err != nil {
+			item.State, item.Detail = "review", err.Error()
+		} else if runtimeFiles && !isOTAManagedPath(path, userdata, mounts, ssdMounts...) {
+			item.State = "runtime"
+		}
+		emit(item)
+		return item.State == "protected"
+	}
+	var scanner *otaComposeScan
+	if projects {
+		scanner = newOTAComposeScan(ctx, check, emit)
+		scanner.scanDefaultProjects()
+		if _, err := os.Stat(userdataPanel); err == nil {
+			check("1Panel 数据目录", "/opt/1panel", false, false)
+			for _, part := range []string{"db", "apps", "conf", "docker", "backup", "www", "log"} {
+				path := filepath.Join(userdataPanel, part)
+				if composeFileExists(path) {
+					check("1Panel "+part, path, false, false)
+				}
+			}
+		}
+		if !dockerRunning {
+			return errors.New("Docker 未运行，已盘点本机项目文件，容器与卷暂无法核对")
+		}
 	}
 	result, err := docker(ctx, "ps", "-aq")
 	if err != nil {
 		return errors.New("OTA 无法列出容器")
-	}
-	var blockers []error
-	check := func(name, path string, writable, runtimeFiles bool) {
-		if err := verifyOTADockerPath(path, writable, runtimeFiles, userdata, mounts, ssdMounts...); err != nil {
-			blockers = append(blockers, fmt.Errorf("%s 的 %q：%w", name, path, err))
-		}
 	}
 	ids := strings.Fields(string(result))
 	for start := 0; start < len(ids); start += 64 {
@@ -54,6 +99,13 @@ func checkDockerOTAMounts(ctx context.Context) error {
 		}
 		for _, container := range containers {
 			name := "容器 " + strings.TrimPrefix(container.Name, "/")
+			if projects {
+				state := "stopped"
+				if container.State.Running {
+					state = "running"
+				}
+				emit(otaDockerData{Name: name, State: state})
+			}
 			for _, mount := range container.Mounts {
 				if mount.Type == "bind" {
 					check(name, mount.Source, mount.RW, true)
@@ -68,7 +120,11 @@ func checkDockerOTAMounts(ctx context.Context) error {
 				if file = strings.TrimSpace(file); file == "" || file == "-" {
 					continue
 				}
-				check(name+" 的 Compose 文件", file, true, false)
+				if scanner != nil {
+					scanner.scan(name, file, directory)
+				} else {
+					check(name+" 的 Compose 文件", file, true, false)
+				}
 			}
 		}
 	}
@@ -79,11 +135,27 @@ func checkDockerOTAMounts(ctx context.Context) error {
 	for _, volume := range volumes {
 		device := volume.Options["device"]
 		flags := strings.Split(volume.Options["o"], ",")
-		if volume.Driver == "local" && (slices.Contains(flags, "bind") || slices.Contains(flags, "rbind") || filepath.IsAbs(device)) {
-			check("Docker 卷 "+volume.Name, device, true, false)
+		name := "Docker 卷 " + volume.Name
+		switch {
+		case volume.Driver == "local" && (slices.Contains(flags, "bind") || slices.Contains(flags, "rbind") || filepath.IsAbs(device)):
+			check(name, device, true, false)
+		case !projects:
+		case volume.Driver != "local" || device != "" || len(volume.Options) != 0:
+			emit(otaDockerData{Name: name, State: "review", Detail: "请核对外部卷的后端、凭据和升级后可用性"})
+		default:
+			check(name, volume.Mountpoint, true, false)
 		}
 	}
-	return errors.Join(blockers...)
+	return nil
+}
+
+func isOTAManagedPath(path string, userdata resetMount, mounts []resetMount, ssdMounts ...resetMount) bool {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	mount := coveringMount(resolved, mounts)
+	return otaProtectedMount(resolved, mount, userdata, ssdMounts)
 }
 
 func verifyOTADockerPath(path string, writable, runtimeFiles bool, userdata resetMount, mounts []resetMount, ssdMounts ...resetMount) error {
@@ -103,7 +175,7 @@ func verifyOTADockerPath(path string, writable, runtimeFiles bool, userdata rese
 		return errors.New("无法定位宿主路径")
 	}
 	mount := coveringMount(resolved, mounts)
-	if slices.Contains(ssdMounts, mount) || mount == userdata && mountedUnder(resolved, userdata.Target) {
+	if otaProtectedMount(resolved, mount, userdata, ssdMounts) {
 		return nil
 	}
 	if runtimeFiles && (mount.Fstype == "devtmpfs" && mountedUnder(resolved, "/dev") ||
@@ -128,4 +200,11 @@ func isOTAReadOnlyHostRuntimeDir(path, resolved string, writable bool, mount res
 	default:
 		return false
 	}
+}
+
+func otaProtectedMount(path string, mount, userdata resetMount, ssd []resetMount) bool {
+	if mount == userdata && mountedUnder(path, userdata.Target) {
+		return true
+	}
+	return slices.Contains(ssd, mount) && (mount.Target != ssdTarget || isOTAAppsPath(path))
 }

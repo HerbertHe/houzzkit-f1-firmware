@@ -25,6 +25,9 @@ test -e "$rootfs/usr/lib/aarch64-linux-gnu/libpam.so.0"
 test -f "$rootfs/usr/lib/aarch64-linux-gnu/security/pam_unix.so"
 install -D -m 0755 "$binary" "$rootfs/usr/local/bin/htoold"
 install -D -m 0644 "$project/GORILLA-WEBSOCKET-LICENSE" "$rootfs/usr/share/doc/htoold/GORILLA-WEBSOCKET-LICENSE"
+for notice in YAML-LICENSE YAML-NOTICE; do
+  install -D -m 0644 "$project/$notice" "$rootfs/usr/share/doc/htoold/$notice"
+done
 install -D -m 0644 "$project/MCP-DEPENDENCIES-LICENSE" "$rootfs/usr/share/doc/htoold/MCP-DEPENDENCIES-LICENSE"
 install -D -m 0750 "$pam_helper" "$rootfs/usr/local/libexec/htoold-pam"
 install -D -m 0644 "$project/pam/htoold" "$rootfs/etc/pam.d/htoold"
@@ -64,6 +67,12 @@ install -D -m 0644 "$project/systemd/72-htool-wifi.rules" "$rootfs/usr/lib/udev/
 systemctl --root="$rootfs" disable wpa_supplicant.service
 for unit in "$project"/systemd/*.{service,socket}; do
   install -D -m 0644 "$unit" "$rootfs/usr/lib/systemd/system/${unit##*/}"
+done
+for unit in docker.service docker.socket containerd.service 1panel.service 1panel-core.service 1panel-agent.service htool-ota-panel.service; do
+  destination="$rootfs/usr/lib/systemd/system/$unit.d/65-houzzkit-ota-runtime.conf"
+  install -d -m 0755 "$(dirname "$destination")"
+  printf '[Unit]\nConditionPathExists=!/etc/htool/ota-runtime-hold.json\n' > "$destination"
+  chmod 0644 "$destination"
 done
 for timer in htool-ssd.timer htool-ssd-watch.timer; do
   install -D -m 0644 "$project/systemd/$timer" "$rootfs/usr/lib/systemd/system/$timer"

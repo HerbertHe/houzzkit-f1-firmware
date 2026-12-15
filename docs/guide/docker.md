@@ -76,6 +76,8 @@ systemctl is-active docker.service containerd.service
 - 脚本遇到自定义启动参数、非预期目录或不能安全合并的配置时会停止。若提示需要 `rsync`，在发行版的软件源安装后重试。
 - 确认容器、卷和应用工作正常后，回到工作台点「下载或续传」重新执行 OTA 预检。
 
+应用受管存储、配置修复和升级后恢复的后续需求见 [OTA 受管修复实施方案](../roadmap/managed-ota-repair.md)。
+
 ## 确认 Zigbee 串口
 
 登录 htoold 后，在「硬件状态」查看固定串口 `/dev/ttyUSB0` 是否就绪。该路径与 HOUZZKitOS 2.0.0 一致，由 Linux 枚举。更新现有编排时，请同时调整 Compose 的设备映射和 Zigbee2MQTT 的 `serial.port`。

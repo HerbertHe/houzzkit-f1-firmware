@@ -304,7 +304,7 @@ func restoreSetupAccounts(etc, checkpoint string, machineID []byte, username str
 	return syncDirectory(filepath.Dir(fresh))
 }
 
-func checkLiveOTAIdentity() error {
+func checkLiveOTAIdentity(checkRuntime bool) error {
 	if os.Geteuid() != 0 {
 		return errors.New("OTA account preflight requires root")
 	}
@@ -322,17 +322,10 @@ func checkLiveOTAIdentity() error {
 	if _, err = networkChanges("/etc"); err != nil {
 		return err
 	}
-	if _, err = dockerOTAChanges("/etc"); err != nil {
-		return err
-	}
-	dockerCtx, cancelDocker := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancelDocker()
-	root, err := docker(dockerCtx, "info", "--format", "{{.DockerRootDir}}")
-	if err != nil || strings.TrimSpace(string(root)) != "/userdata/docker" {
-		return errors.New("无法确认 Docker 正在使用 /userdata/docker")
-	}
-	if err := checkDockerOTAMounts(dockerCtx); err != nil {
-		return err
+	if checkRuntime {
+		if err := checkLiveDockerOTA(); err != nil {
+			return err
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -349,6 +342,22 @@ func checkLiveOTAIdentity() error {
 		}, fields[0]) {
 			return fmt.Errorf("OTA 已暂停，检测到防火墙服务 %s 正在运行。请先备份规则并制定恢复方案", fields[0])
 		}
+	}
+	return nil
+}
+
+func checkLiveDockerOTA() error {
+	if _, err := dockerOTAChanges("/etc"); err != nil {
+		return err
+	}
+	dockerCtx, cancelDocker := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancelDocker()
+	root, err := docker(dockerCtx, "info", "--format", "{{.DockerRootDir}}")
+	if err != nil || strings.TrimSpace(string(root)) != managedDockerRoot {
+		return errors.New("无法确认 Docker 正在使用 /userdata/docker")
+	}
+	if err := checkDockerOTAMounts(dockerCtx); err != nil {
+		return err
 	}
 	return nil
 }

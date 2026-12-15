@@ -63,9 +63,13 @@ func stagedManifest() (otabundle.Manifest, [32]byte, error) {
 }
 
 func checkOTAIdentity(ctx context.Context) error {
+	return checkOTAIdentityCommand(ctx, "check-ota-identity")
+}
+
+func checkOTAIdentityCommand(ctx context.Context, command string) error {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "/usr/local/bin/htoold", "check-ota-identity").CombinedOutput()
+	out, err := exec.CommandContext(ctx, "/usr/local/bin/htoold", command).CombinedOutput()
 	if err != nil {
 		if len(out) == 0 {
 			return fmt.Errorf("OTA 账号、网络或数据预检失败: %w", err)

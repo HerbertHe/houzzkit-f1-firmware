@@ -205,6 +205,118 @@ function authorizeMaintenance(description) {
     const feedback = byId("ota-status");
     const detail = byId("ota-detail");
     const root = "/api/v1/firmware/ota";
+    const planButton = byId("ota-repair-plan");
+    const planSummary = byId("ota-repair-summary");
+    const planItems = byId("ota-repair-items");
+    const planStates = {
+      protected: "受管数据", supported: "面板支持自动恢复", runtime: "宿主运行时", running: "运行中", stopped: "已停止",
+      review: "需核对", manual: "面板可能需手动恢复"
+    };
+    const runtimeRepair = byId("ota-runtime-repair-state");
+    const copyForm = byId("ota-copy-retained");
+    const copyDeployment = byId("ota-copy-deployment");
+    const resumeRuntime = byId("ota-resume-runtime");
+    const cleanupRetained = byId("ota-clean-retained");
+    const repairDefaults = byId("ota-fix-docker-defaults");
+    let repairState;
+    let repairInFlight = false;
+    async function applyRepair(action, message, fields = {}) {
+      if (repairInFlight) return;
+      repairInFlight = true;
+      try {
+        const password = await authorizeMaintenance(message);
+        if (!password) return;
+        runtimeRepair.textContent = "正在提交受管修复…";
+        const response = await request(root + "/repair-plan/operate", {
+          method: "POST",
+          headers: {"Content-Type": "application/json", "X-Htool-Password": encodeURIComponent(password)},
+          body: JSON.stringify({action, ...fields})
+        });
+        runtimeRepair.textContent = response.state === "queued" ? "提取已排队，可在维护任务中查看。" : "操作已受理，可刷新检查结果。";
+        if (response.state !== "queued") planButton.click();
+      } catch (error) {
+        runtimeRepair.textContent = error.message;
+      } finally {
+        repairInFlight = false;
+      }
+    }
+    repairDefaults.addEventListener("click", () => applyRepair("repair-config", "确认备份当前 Docker 配置并补齐日志默认项？"));
+    byId("ota-register-ssd-apps").addEventListener("click", () =>
+      applyRepair("register-ssd-apps", "确认登记当前已绑定的 SSD？以后该盘缺失时，容器服务会暂停，防止写入 eMMC 上的空目录。"));
+    byId("ota-copy-docker-root").addEventListener("click", () => applyRepair("copy-docker-root",
+      "确认从已识别的旧部署复制 Docker 数据至空的受管目录？已有数据的目标不会被覆盖。",
+      {deployment: repairState?.dataSource}));
+    resumeRuntime.addEventListener("click", () => applyRepair("resume-runtime",
+      "请确认数据已落在受管存储，旧容器的绑定和卷也已核对。恢复后容器可能立即写入数据。",
+      {deployment: repairState?.deployment}));
+    cleanupRetained.addEventListener("click", () => applyRepair("cleanup",
+      "永久清理所列旧部署。请先确认其中所有应用数据已迁出并验证，且已有需要的备份。",
+      {deployment: repairState?.deployment}));
+    copyForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      applyRepair("copy-project", "确认提取保留部署中的目录？原部署和原数据继续保留。", {
+        deployment: copyDeployment.value, source: byId("ota-copy-source").value, project: byId("ota-copy-project").value
+      });
+    });
+    function renderRuntimeRepair(plan) {
+      repairState = plan.runtimeHold || plan.runtimeCleanup;
+      repairDefaults.hidden = !plan.candidateDefaults?.length;
+      resumeRuntime.hidden = !repairState;
+      byId("ota-copy-docker-root").hidden = !plan.runtimeHold?.dataSource;
+      cleanupRetained.hidden = !plan.runtimeCleanup;
+      copyForm.hidden = !plan.runtimeHold;
+      copyDeployment.replaceChildren();
+      for (const id of plan.runtimeHold?.retained || []) {
+        const option = document.createElement("option");
+        option.value = option.textContent = id;
+        copyDeployment.append(option);
+      }
+      if (plan.runtimeHold) {
+        runtimeRepair.textContent = "固件与容器分别恢复。容器服务已暂停，保留部署 " + plan.runtimeHold.retained.join("、") +
+          (plan.runtimeHold.manual ? "。先人工核对应用数据、编排和挂载，再恢复运行。" : "。请确认原存储已经接回后恢复运行。");
+      } else if (plan.runtimeCleanup) {
+        runtimeRepair.textContent = "旧部署继续保留，核对所有应用数据后可清理。";
+      }
+      const jobs = byId("ota-repair-jobs");
+      jobs.replaceChildren();
+      for (const job of plan.copyJobs || []) {
+        const row = document.createElement("li");
+        row.textContent = job.detail;
+        if (job.state === "cleanup-pending") {
+          const retry = document.createElement("button");
+          retry.type = "button";
+          retry.className = "action-button";
+          retry.textContent = "重试清理暂存";
+          retry.addEventListener("click", () => applyRepair("cleanup-copy", "确认清理此任务的暂存副本？", {project: job.id}));
+          row.append(retry);
+        }
+        jobs.append(row);
+      }
+    }
+    planButton.addEventListener("click", async () => {
+      planButton.disabled = true;
+      planSummary.textContent = "正在盘点本机数据…";
+      planItems.replaceChildren();
+      try {
+        const plan = await request(root + "/repair-plan", {cache: "no-store"});
+        renderRuntimeRepair(plan);
+        const text = ["Docker " + (plan.dockerRoot || "未确认"), "containerd " + (plan.containerdRoot || "未确认")];
+        text.push(plan.reviewCount ? "待核对 " + plan.reviewCount + " 项" : "本次盘点未发现待核对项");
+        if (plan.candidateDefaults?.length) text.push("候选固件将补齐 " + plan.candidateDefaults.join("、"));
+        if (plan.truncated) text.push("明细已达显示上限");
+        planSummary.textContent = text.join(" · ");
+        for (const item of [...plan.items].sort((a, b) =>
+          Number(b.state === "review" || b.state === "manual") - Number(a.state === "review" || a.state === "manual"))) {
+          const row = document.createElement("li");
+          row.textContent = [planStates[item.state], item.name, item.path, item.detail].filter(Boolean).join(" · ");
+          planItems.append(row);
+        }
+      } catch (error) {
+        planSummary.textContent = error.message;
+      } finally {
+        planButton.disabled = false;
+      }
+    });
     let provisioned = false;
     let stagedVersion = "";
     let pending = false;
@@ -330,6 +442,11 @@ function authorizeMaintenance(description) {
           proxyLoaded = true;
         }
         provisioned = result.provisioned;
+        const runtimeNotice = byId("ota-runtime-notice");
+        runtimeNotice.hidden = !result.runtimeHeld && !result.runtimeCleanup;
+        runtimeNotice.textContent = result.runtimeHeld
+          ? "固件状态与容器恢复分别处理。容器服务已暂停，请打开 OTA 数据兼容性查看修复动作。"
+          : result.runtimeCleanup ? "旧部署仍保留，确认应用数据后可从 OTA 数据兼容性清理。" : "";
         const packages = result.manualPackages || [];
         aptNotice.hidden = !packages.length && !result.manualPackagesUnavailable;
         aptNotice.textContent = result.manualPackagesUnavailable ?

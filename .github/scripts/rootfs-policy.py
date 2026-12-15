@@ -109,6 +109,15 @@ UNITS = {
 }
 
 
+for runtime_unit in (
+    "docker.service", "docker.socket", "containerd.service", "1panel.service",
+    "1panel-core.service", "1panel-agent.service", "htool-ota-panel.service",
+):
+    UNITS[f"/usr/lib/systemd/system/{runtime_unit}.d/65-houzzkit-ota-runtime.conf"] = (
+        "[Unit]", "ConditionPathExists=!/etc/htool/ota-runtime-hold.json",
+    )
+
+
 def account_id(root, database, name):
     for line in (root / "etc" / database).read_text().splitlines():
         fields = line.split(":")

@@ -205,8 +205,17 @@ func Run() {
 		}
 		return
 	}
-	if len(os.Args) == 2 && os.Args[1] == "check-ota-identity" {
-		if err := checkLiveOTAIdentity(); err != nil {
+	if len(os.Args) == 2 && os.Args[1] == "ota-runtime-plan" {
+		if os.Geteuid() != 0 {
+			log.Fatal("OTA runtime inspection requires root")
+		}
+		if err := directoryRuntimeReport(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) == 2 && (os.Args[1] == "check-ota-identity" || os.Args[1] == "check-directory-ota-identity") {
+		if err := checkLiveOTAIdentity(os.Args[1] == "check-ota-identity"); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

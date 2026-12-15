@@ -237,7 +237,7 @@ func directoryPreflight(installed fwcheck.Metadata, version, action string, sour
 			reportOTA(version, "checked", 0, 0)
 		}
 	}()
-	if err := checkOTAIdentity(context.Background()); err != nil {
+	if err := checkOTAIdentityCommand(context.Background(), "check-directory-ota-identity"); err != nil {
 		return err
 	}
 	fetchCtx, stop := context.WithTimeout(context.Background(), 12*time.Second)
@@ -527,7 +527,11 @@ func directoryInstall(installed fwcheck.Metadata, version string) (result error)
 		current.Generation > math.MaxUint32-8 {
 		return errors.New("directory OTA cannot start from this boot control state")
 	}
-	if err := checkOTAIdentity(ctx); err != nil {
+	if err := checkOTAIdentityCommand(ctx, "check-directory-ota-identity"); err != nil {
+		return err
+	}
+	runtime, err := directoryRuntimePlan(ctx)
+	if err != nil {
 		return err
 	}
 	management, err := managementAddresses(ctx)
@@ -559,23 +563,52 @@ func directoryInstall(installed fwcheck.Metadata, version string) (result error)
 		candidate.Flavor != m.Flavor || candidate.Board != m.Board {
 		return errors.New("staged directory deployment identity changed")
 	}
-	raw, err := exec.CommandContext(ctx, "/usr/local/bin/htoold", "ssd-ota-runtime", "snapshot").Output()
 	var running []string
-	if err != nil {
-		return fmt.Errorf("无法记录 OTA 前运行的 SSD 容器: %w", err)
-	}
-	if err := json.Unmarshal(raw, &running); err != nil {
-		return fmt.Errorf("SSD 容器恢复清单无效: %w", err)
+	if runtime.Reason == "" {
+		raw, err := exec.CommandContext(ctx, "/usr/local/bin/htoold", "ssd-ota-runtime", "snapshot").Output()
+		if err != nil {
+			return fmt.Errorf("无法记录 OTA 前运行的 SSD 容器: %w", err)
+		}
+		if err := json.Unmarshal(raw, &running); err != nil {
+			return fmt.Errorf("SSD 容器恢复清单无效: %w", err)
+		}
 	}
 	cmd := exec.CommandContext(ctx, "/usr/local/bin/htoold", "prepare-directory-ota", strconv.FormatUint(id, 10))
-	cmd.Env = append(os.Environ(), "HTOOL_OTA_PANEL_BUDGET="+strconv.FormatUint(panelBytes, 10))
+	cmd.Env = append(os.Environ(), "HTOOL_OTA_PANEL_BUDGET="+strconv.FormatUint(panelBytes, 10),
+		"HTOOL_OTA_RUNTIME_REASON="+runtime.Reason, "HTOOL_OTA_RUNTIME_MANUAL="+strconv.FormatBool(runtime.Manual),
+		"HTOOL_OTA_RUNTIME_PREVIOUS="+strconv.FormatUint(seq, 10))
+
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		// A partial replay is not an installable candidate; download can reuse the archives.
 		return errors.Join(err, invalidateReady(), removeCandidateDirectories(disk, id, true))
 	}
+	latest, err := directoryRuntimePlan(ctx)
+	if err != nil || latest != runtime {
+		return errors.Join(errors.New("容器或存储状态在 OTA 交接中发生变化，请重新检查"), err,
+			invalidateReady(), removeCandidateDirectories(disk, id, true))
+	}
 	return promoteDirectory(disk, f, current, installed, candidate, m.Version, digest, id, management, &network, running,
 		func() error { return exec.CommandContext(ctx, "/usr/bin/systemctl", "--no-block", "reboot").Run() })
+}
+
+type directoryRuntimeStatus struct {
+	Reason   string `json:"reason"`
+	Manual   bool   `json:"manual"`
+	Revision string `json:"revision"`
+}
+
+func directoryRuntimePlan(ctx context.Context) (directoryRuntimeStatus, error) {
+	var state directoryRuntimeStatus
+	raw, err := exec.CommandContext(ctx, "/usr/local/bin/htoold", "ota-runtime-plan").Output()
+	if err != nil || json.Unmarshal(raw, &state) != nil {
+		return state, errors.New("无法核对 OTA 容器运行时状态")
+	}
+	switch state.Reason {
+	case "", "ssd", "config", "inventory", "docker-root":
+		return state, nil
+	}
+	return state, errors.New("未知的 OTA 容器运行时状态")
 }
 
 func promoteDirectory(disk directoryDisk, f *os.File, current otarecovery.BootRecord, installed, candidate fwcheck.Metadata,

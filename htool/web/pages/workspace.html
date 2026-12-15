@@ -615,7 +615,31 @@ devices:
           <h2><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#upload"></use></svg>在线更新</h2>
           <div class="inline-status"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#activity"></use></svg><p id="ota-status" role="status">正在检查本机 OTA 能力…</p></div>
           <pre id="ota-detail" hidden></pre>
+          <details id="ota-compatibility">
+            <summary>OTA 数据兼容性</summary>
+            <p class="note">下载前盘点 Docker、容器、Compose 和 1Panel 数据。检查只读取状态。</p>
+            <button type="button" id="ota-repair-plan" class="action-button"><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#search"></use></svg><span class="button-label">查看修复计划</span></button>
+            <p id="ota-repair-summary" class="note" role="status"></p>
+            <ul id="ota-repair-items" class="check-list"></ul>
+            <p id="ota-runtime-repair-state" class="note" role="status"></p>
+            <div class="actions">
+              <button type="button" id="ota-fix-docker-defaults" class="action-button" hidden>修复当前 Docker 日志配置</button>
+              <button type="button" id="ota-register-ssd-apps" class="action-button">登记 SSD 应用目录</button>
+              <button type="button" id="ota-copy-docker-root" class="action-button" hidden>提取旧 Docker 数据</button>
+              <button type="button" id="ota-resume-runtime" class="action-button" hidden>恢复容器服务</button>
+              <button type="button" id="ota-clean-retained" class="action-button" hidden>清理已迁出数据的旧部署</button>
+            </div>
+            <form id="ota-copy-retained" hidden>
+              <label>保留部署<select id="ota-copy-deployment"></select></label>
+              <label>旧部署内的项目相对路径<input id="ota-copy-source" required placeholder="例如 opt/my-app"></label>
+              <label>新项目目录名<input id="ota-copy-project" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}"></label>
+              <button type="submit" class="action-button">提取应用数据</button>
+              <p class="note">副本写入 /srv/compose 下的新项目，操作完成后核对 Compose 及其绑定。</p>
+            </form>
+            <ul id="ota-repair-jobs" class="check-list"></ul>
+          </details>
           <p id="ota-manual-packages" class="note" hidden></p>
+          <p id="ota-runtime-notice" class="note" role="status" hidden></p>
           <p id="ota-panel-status" class="note" role="status" hidden></p>
           <button type="button" id="ota-retry-panel" hidden class="action-button"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#refresh-cw"></use></svg><span class="button-label">重试恢复 1Panel</span></button>
           <footer class="ota-actions">

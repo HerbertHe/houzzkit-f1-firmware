@@ -19,9 +19,22 @@ Ubuntu 和 Armbian 的首发固件都采用 `rockchip-gpt-directory-ota-v2`。�
 - 「数据与存储 → 空间占用」显示实际 eMMC 容量和 GPT 分区占比。横条下列出容量与比例，另列共享 ext4 的可用空间、系统部署、用户数据与 OTA 暂存。
 - 「更新连接设置」允许保存 ghproxy HTTPS 前缀。留空直连 GitHub；填写后，读取 Release 清单、下载固件分卷和页面中的固件资产链接都使用该前缀。版本索引和 GitHub API 查询走直连。设置保留在 `/userdata`，恢复出厂后回到直连。请选择信任且支持资产 Range 请求的代理。
 
-如果 OTA 报告 Docker 数据目录不兼容，或提示无法保留 `log-driver` 等默认配置项，请按 [Docker 目录和日志配置救援](../guide/docker.md#救援-docker-目录和日志配置) 检查并恢复配置，然后续传 OTA。
+下载前可在「固件更新 → OTA 数据兼容性 → 查看修复计划」盘点容器、卷、已发现的 Compose 项目和 1Panel。动态路径会标为待核对。Docker 实际数据位置正确、配置中缺少固件默认日志项时，OTA 会在候选系统沿用默认值。
+
+如果 OTA 报告 Docker 数据目录不兼容或配置项无法安全回放，请按 [Docker 目录和日志配置救援](../guide/docker.md#救援-docker-目录和日志配置) 检查并恢复配置，然后续传 OTA。
 
 Home Assistant Container 可保留官方建议的只读绑定 `/run/dbus:/run/dbus:ro`。Zigbee2MQTT 等容器可保留只读的 `/run/udev:/run/udev:ro`。宿主机在每次启动时都重新创建这两个目录。HA 的 `/config`、数据库、自定义宿主机绑定和 Compose 文件仍需位于固件支持的持久存储上。如果当前固件还把 `/run/dbus` 当作持久数据拦截，不能把这个目录复制到 `/userdata`。不使用宿主蓝牙时，可暂时从 Compose 删除 D-Bus 绑定来完成升级，之后再按需要恢复。 [Home Assistant 蓝牙配置](https://www.home-assistant.io/integrations/bluetooth/)
+
+1Panel 和 Docker 的后续数据盘点、受管修复与应用恢复流程见 [OTA 受管修复实施方案](../roadmap/managed-ota-repair.md)。
+
+### 容器暂停后的受管修复
+
+当目录 OTA 无法确认容器数据安全接管时，候选固件暂停 Docker、containerd 和 1Panel，确认系统后保留旧部署。在「固件更新 → OTA 数据兼容性」查看旧部署编号和修复计划。
+
+- 普通项目可从保留部署提取到 `/srv/compose` 下的新目录。提交前核对源路径。提取完成后，按实际情况调整 Compose 和绑定路径，再确认恢复。
+- 可识别的旧 Docker 根目录 `/var/lib/docker` 只可迁入空且已核验的 eMMC 受管目录。目标已有数据时，先在管理员终端备份并核对两份数据。
+- 已登记的 SSD 应用目录为 `/mnt/ssd/apps`。原盘不在线时暂停相关运行时。回接并核对挂载后，在工作台请求恢复。
+- 恢复服务与清理旧部署是独立操作。确认容器及其卷使用的是新数据后，再授权清理旧部署。提取暂存可以在中断后重试清理。尚有旧数据待恢复时，先处理这些数据再恢复出厂。
 
 ## 验收构建与正式发布
 
@@ -52,6 +65,6 @@ Home Assistant Container 可保留官方建议的只读绑定 `/run/dbus:/run/db
 
 ## 已将 Docker 迁到 SSD
 
-在线更新保留 eMMC 上的 SSD 绑定信息与 Docker 存储切换记录。更新预检需要原 SSD 已挂载、Docker 正常运行，才能检查现有容器与挂载。试启动阶段以 eMMC 系统健康为准，缺盘时 Docker 和 containerd 保持暂停，系统仍可确认更新，SSH 和工作台也可访问。OTA 会记录重启前正在运行的普通容器。确认升级或回滚后，等 Docker 在已验证的 SSD 上启动，再恢复这些容器。确认时缺盘会保留待恢复清单，接回后继续。
+在线更新保留 eMMC 上的 SSD 绑定信息与 Docker 存储切换记录。正常恢复原容器需要原 SSD 已挂载且 Docker 就绪。缺失时，支持受管修复的候选系统可以先升级并暂缓容器恢复。试启动阶段以 eMMC 系统健康为准，缺盘时 Docker 和 containerd 保持暂停，系统仍可确认更新，SSH 和工作台也可访问。OTA 会记录重启前正在运行的普通容器。确认升级或回滚后，等 Docker 在已验证的 SSD 上启动，再恢复这些容器。确认时缺盘会保留待恢复清单，接回后继续。
 
 已切换到 SSD 的设备只可更新到支持此布局的固件。使用网页 Recovery 时也应使用支持 SSD 迁移的 Recovery。早期 USB 固件内置的独立 Recovery 会随设备保留，目录式 OTA 无法更新其中的保护逻辑。

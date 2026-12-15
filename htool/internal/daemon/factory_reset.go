@@ -451,6 +451,10 @@ func factoryPlanRevision(p factoryPlan) string {
 }
 
 func (m *maintenance) factoryReset(w http.ResponseWriter, r *http.Request, owner string) {
+	if resetPending(otarecovery.RuntimeHoldPath) || resetPending(otarecovery.RuntimeCleanupPath) {
+		maintenanceError(w, errors.New("仍有受保护的旧部署，请先在固件更新页完成数据恢复与清理"))
+		return
+	}
 	path := filepath.Join(m.dir, resetFile)
 	if resetPending(path) {
 		maintenanceError(w, errors.New("已有恢复出厂任务，请重启继续"))

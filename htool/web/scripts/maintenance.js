@@ -523,6 +523,10 @@ function authorizeMaintenance(description) {
       updateButtons();
     };
     loadOTAStatus();
+    if (window.location.hash === "#ota-compatibility") {
+      byId("ota-compatibility").open = true;
+      planButton.click();
+    }
   }
   connectOTA();
   if (here === "/storage") {
@@ -700,6 +704,149 @@ function authorizeMaintenance(description) {
       }, 5000);
     });
 
+    async function discardUpload(id) {
+      const secret = await authorizeMaintenance("删除设备上的暂存归档。电脑上的备份会保留。");
+      if (!secret) return false;
+      await request("/api/v1/storage/discard?id=" + encodeURIComponent(id),
+        {method:"POST", headers:{"X-Htool-Password": encodeURIComponent(secret)}});
+      if (uploaded === id) {
+        uploaded = "";
+        byId("restore-start").disabled = true;
+        byId("restore-items").replaceChildren();
+      }
+      return true;
+    }
+
+    async function clearRestoreCopies(id) {
+      const query = encodeURIComponent(id);
+      const plan = await request("/api/v1/storage/cleanup-preview?id=" + query);
+      const paths = plan.copies.map((copy) => copy.path);
+      const note = paths.length ? "确认当前数据可用后，永久清理以下旧副本：" + paths.join("、") :
+        "旧副本已不在设备上。确认移除任务中的旧副本记录。";
+      const warning = plan.pausesDocker ? " 清理期间会暂时停止 Docker，完成后恢复原先运行的容器。" : "";
+      const secret = await authorizeMaintenance(note + warning);
+      if (!secret) return false;
+      const result = await request("/api/v1/storage/cleanup?id=" + query + "&key=" + encodeURIComponent(plan.confirmation),
+        {method:"POST", headers:{"X-Htool-Password": encodeURIComponent(secret)}});
+      status.textContent = "已清理 " + result.removed + " 个还原旧副本。";
+      return true;
+    }
+
+    const cleanupActions = {upload: discardUpload, restore: clearRestoreCopies, logs: clearManagedLogs};
+    const cleanupDestinations = {
+      "ota-stage": ["/firmware#ota-discard", "查看 OTA 暂存"],
+      "ota-repair": ["/firmware#ota-compatibility", "查看修复计划"],
+      "ssd-old": ["/storage/ssd#ssd-migration-card", "打开 SSD 管理"]
+    };
+    const cleanupLabels = {ready: "可清理", review: "需核对", protected: "保留"};
+    const cleanupStatus = byId("storage-cleanup-status");
+    const cleanupList = byId("storage-cleanup-items");
+    const cleanupRefresh = byId("storage-cleanup-refresh");
+    let cleanupLoading = false;
+    let cleanupWorking = false;
+
+    function renderCleanup(plan) {
+      const totals = byId("storage-cleanup-totals");
+      totals.replaceChildren();
+      appendStorageCapacityRow(totals, "eMMC", plan.totals.emmc);
+      appendStorageCapacityRow(totals, "SSD", plan.totals.ssd);
+      byId("storage-cleanup-notices").textContent = plan.notices.join(" ") ||
+        "待核对项、保留数据和大小未知的项目不计入估算。";
+      byId("storage-cleanup-summary").hidden = false;
+      cleanupList.replaceChildren();
+      cleanupStatus.textContent = plan.items.length ? "已读取 " + plan.items.length + " 项。" : "当前没有已登记的可清理项或保留副本。";
+      for (const item of plan.items) {
+        const row = document.createElement("li");
+        const heading = document.createElement("strong");
+        heading.textContent = item.title;
+        const detail = document.createElement("p");
+        detail.className = "note";
+        const location = {emmc: "eMMC", ssd: "SSD"}[item.device];
+        detail.textContent = [cleanupLabels[item.state], location, item.bytes === undefined ? "占用待核对" :
+          formatByteSize(item.bytes), item.detail].filter(Boolean).join(" · ");
+        row.append(heading, detail);
+        if (cleanupDestinations[item.kind]) {
+          const [href, label] = cleanupDestinations[item.kind];
+          const link = document.createElement("a");
+          link.className = "button";
+          link.href = href;
+          link.textContent = label;
+          row.append(link);
+        } else if (cleanupActions[item.kind] && item.state !== "protected") {
+          const action = document.createElement("button");
+          action.type = "button";
+          action.className = "action-button";
+          action.textContent = item.kind === "restore" ? "预览旧副本" : "预览清理";
+          action.addEventListener("click", async () => {
+            if (cleanupWorking || cleanupLoading) return;
+            cleanupWorking = true;
+            cleanupRefresh.disabled = true;
+            action.disabled = true;
+            try {
+              if (await cleanupActions[item.kind](item.id)) {
+                await refreshCleanup();
+                await refreshTasks();
+                loadUsage();
+              }
+            } catch (error) {
+              // A multi-copy operation may have deleted part of its plan.
+              await refreshCleanup();
+              await refreshTasks();
+              loadUsage();
+              cleanupStatus.textContent = error.message;
+            } finally {
+              cleanupWorking = false;
+              cleanupRefresh.disabled = false;
+              action.disabled = false;
+            }
+          });
+          row.append(action);
+        }
+        cleanupList.append(row);
+      }
+    }
+
+    async function refreshCleanup() {
+      if (cleanupLoading) return;
+      cleanupLoading = true;
+      cleanupRefresh.disabled = true;
+      cleanupStatus.textContent = "正在核对可清理的数据…";
+      try {
+        renderCleanup(await request("/api/v1/storage/cleanup-inventory"));
+        byId("storage-cleanup-refresh-label").textContent = "刷新清单";
+      } catch (error) {
+        cleanupList.replaceChildren();
+        byId("storage-cleanup-summary").hidden = true;
+        cleanupStatus.textContent = error.message;
+      } finally {
+        cleanupLoading = false;
+        cleanupRefresh.disabled = false;
+      }
+    }
+
+    cleanupRefresh.addEventListener("click", () => {
+      if (!cleanupWorking) refreshCleanup();
+    });
+    handle("storage-docker-usage-refresh", async () => {
+      const notice = byId("storage-docker-usage-status");
+      const usage = byId("storage-docker-usage");
+      usage.hidden = true;
+      notice.hidden = false;
+      notice.textContent = "正在读取 Docker 占用…";
+      try {
+        const rows = await request("/api/v1/storage/cleanup-inventory?docker=1");
+        usage.replaceChildren();
+        for (const item of rows) {
+          const label = item.detail ? item.title + " · " + item.detail : item.title;
+          appendStorageCapacityRow(usage, label, item.bytes);
+        }
+        usage.hidden = false;
+        notice.textContent = "Docker 用量仅供盘点，不计入可清理空间。";
+      } catch (error) {
+        notice.textContent = error.message;
+      }
+    });
+
     function renderTasks(tasks) {
       const list = byId("storage-tasks");
       list.replaceChildren();
@@ -718,16 +865,7 @@ function authorizeMaintenance(description) {
           remove.textContent = "删除暂存归档";
           remove.addEventListener("click", async () => {
             try {
-              const secret = await authorizeMaintenance("删除设备上的暂存归档。电脑上的备份会保留。");
-              if (!secret) return;
-              await request("/api/v1/storage/discard?id=" + encodeURIComponent(task.id),
-                {method:"POST", headers:{"X-Htool-Password": encodeURIComponent(secret)}});
-              if (uploaded === task.id) {
-                uploaded = "";
-                byId("restore-start").disabled = true;
-                byId("restore-items").replaceChildren();
-              }
-              await refreshTasks();
+              if (await discardUpload(task.id)) await refreshTasks();
             } catch (error) { status.textContent = error.message; }
           });
           row.append(" ", button, " ", remove);
@@ -739,16 +877,7 @@ function authorizeMaintenance(description) {
           clean.textContent = "清理还原旧副本";
           clean.addEventListener("click", async () => {
             try {
-              const id = encodeURIComponent(task.id);
-              const plan = await request("/api/v1/storage/cleanup-preview?id=" + id);
-              const paths = plan.copies.map((copy) => copy.path);
-              const note = paths.length ? "将永久清理以下旧副本，请先核验当前数据：" + paths.join("、") : "旧副本已不在设备上。确认移除任务中的旧副本记录。";
-              const secret = await authorizeMaintenance(note);
-              if (!secret) return;
-              const result = await request("/api/v1/storage/cleanup?id=" + id + "&key=" + encodeURIComponent(plan.confirmation),
-                {method:"POST", headers:{"X-Htool-Password": encodeURIComponent(secret)}});
-              status.textContent = "已清理 " + result.removed + " 个还原旧副本。";
-              await refreshTasks();
+              if (await clearRestoreCopies(task.id)) await refreshTasks();
             } catch (error) { status.textContent = error.message; }
           });
           row.append(" ", clean);
@@ -771,6 +900,21 @@ function authorizeMaintenance(description) {
     }
 
     subscribeWorkspace("tasks", renderTasks, (error) => { byId("storage-task-status").textContent = error; });
+  }
+
+  async function clearManagedLogs() {
+    const plan = await request("/api/v1/logs/clear-preview");
+    if (!plan.count) {
+      status.textContent = "没有可清除的受管日志。";
+      return false;
+    }
+    const secret = await authorizeMaintenance("将清除 " + plan.count + " 条受管日志，约 " +
+      formatByteSize(plan.bytes) + "。可以先取消并备份日志。");
+    if (!secret) return false;
+    const result = await request("/api/v1/logs/clear?key=" + encodeURIComponent(plan.key),
+      {method: "POST", headers: {"X-Htool-Password": encodeURIComponent(secret)}});
+    status.textContent = "已清除 " + result.count + " 条受管日志。";
+    return true;
   }
 
   if (here === "/logs") {
@@ -807,15 +951,7 @@ function authorizeMaintenance(description) {
     handle("log-more", () => logPage(true));
     handle("log-export", () => download("/api/v1/logs/export?" + query(), "生成未加密的诊断归档。"));
     handle("log-clear", async () => {
-      const plan = await request("/api/v1/logs/clear-preview");
-      if (!plan.count) { status.textContent = "没有可清除的受管日志。"; return; }
-      const secret = await authorizeMaintenance("将清除 " + plan.count + " 条受管日志，约 " + plan.bytes +
-        " 字节。可以先取消并备份日志。");
-      if (!secret) return;
-      const result = await request("/api/v1/logs/clear?key=" + encodeURIComponent(plan.key),
-        {method: "POST", headers: {"X-Htool-Password": encodeURIComponent(secret)}});
-      status.textContent = "已清除 " + result.count + " 条受管日志。";
-      await logPage(false);
+      if (await clearManagedLogs()) await logPage(false);
     });
     logPage(false).catch((error) => { status.textContent = error.message; });
   }

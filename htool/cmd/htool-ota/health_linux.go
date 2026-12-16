@@ -234,7 +234,7 @@ func normalOTALayout(ctx context.Context) (deviceLayout, [4]string, error) {
 }
 
 func runtimeAllowed() error {
-	guard, err := lockRuntimeCleanup(syscall.LOCK_SH)
+	guard, err := otarecovery.LockDockerCleanup(syscall.LOCK_SH)
 	if err != nil {
 		return errors.New("旧部署清理期间暂停 Docker 和 containerd 启动")
 	}
@@ -376,7 +376,7 @@ func confirmDevice() error {
 	var guard *os.File
 	deferPredecessor := current.Phase == otarecovery.BootConfirmed
 	if installed.Layout == otabundle.DirectoryLayout && !deferPredecessor {
-		guard, err = lockRuntimeCleanup(syscall.LOCK_EX)
+		guard, err = otarecovery.LockDockerCleanup(syscall.LOCK_EX)
 		if err != nil {
 			return err
 		}
@@ -591,7 +591,7 @@ func cleanCompletedTask(installed fwcheck.Metadata, current otarecovery.BootReco
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
 		if candidate && !deferPredecessor {
-			deferPredecessor = task.DockerReferences == nil || verifyDockerReferences(ctx, "ota-docker-store-digest", *task.DockerReferences) != nil
+			deferPredecessor = task.DockerReferences == nil || otarecovery.VerifyDockerReferences(ctx, "ota-docker-store-digest", *task.DockerReferences) != nil
 		}
 		disk, err := runningDirectoryDisk(ctx, current.ConfirmedSequence)
 		if err != nil {

@@ -9,6 +9,13 @@ for (const link of document.querySelectorAll("nav a")) {
   if (link.pathname === route) link.setAttribute("aria-current", "page");
 }
 
+if (location.hash.length > 1) {
+  requestAnimationFrame(() => {
+    const target = document.getElementById(location.hash.slice(1));
+    if (target && !target.closest("[hidden]")) target.scrollIntoView({block: "start"});
+  });
+}
+
 const menuToggle = document.querySelector("#menu-toggle");
 const navigation = document.querySelector("#workspace-nav");
 const menuIcon = menuToggle.querySelector("use");

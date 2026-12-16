@@ -456,6 +456,9 @@ html:has(> .workbench) { overflow: hidden; }
 .check-list dt { font-weight: 620; }
 .check-list dd { color: var(--secondary); }
 .check-list dd + dt { margin-top: 11px; }
+.cleanup-items:empty { display: none; }
+.cleanup-items li + li { margin-top: 12px; }
+.cleanup-items .note { margin: 4px 0 6px; overflow-wrap: anywhere; }
 .ota-progress { margin-bottom: 16px; }
 .ota-progress p { margin: 0 0 8px; }
 .ota-progress progress { width: min(100%, 280px); vertical-align: middle; }

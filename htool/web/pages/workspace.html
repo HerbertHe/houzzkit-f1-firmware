@@ -310,6 +310,27 @@ devices:
             </button>
           </footer>
         </article>
+        <article class="account" id="storage-cleanup">
+          <h2><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#list-checks"></use></svg>数据清理</h2>
+          <p id="storage-cleanup-status" class="note" role="status">查看可清理的数据及仍需保留的副本。</p>
+          <div id="storage-cleanup-summary" hidden>
+            <h3>已确认可清理的估算占用</h3>
+            <dl id="storage-cleanup-totals" class="emmc-legend"></dl>
+            <p class="note" id="storage-cleanup-notices"></p>
+            <p class="note">普通应用目录、容器卷、账号和设备凭据继续由各自的功能管理。<a href="/apps">查看容器</a></p>
+          </div>
+          <ul id="storage-cleanup-items" class="check-list cleanup-items" aria-live="polite"></ul>
+          <p id="storage-docker-usage-status" class="note" role="status" hidden></p>
+          <dl id="storage-docker-usage" class="emmc-legend" hidden></dl>
+          <footer class="storage-footer">
+            <button type="button" id="storage-cleanup-refresh" class="action-button storage-action">
+              <svg class="action-icon" aria-hidden="true"><use href="/icons.svg#refresh-cw"></use></svg><span id="storage-cleanup-refresh-label">读取清理清单</span>
+            </button>
+            <button type="button" id="storage-docker-usage-refresh" class="action-button storage-action">
+              <svg class="action-icon" aria-hidden="true"><use href="/icons.svg#container"></use></svg>查看 Docker 占用
+            </button>
+          </footer>
+        </article>
         <article class="account">
           <h2><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#usb"></use></svg>外部存储</h2>
           <p id="removable-status" class="note" role="status">正在读取可移动存储…</p>
@@ -375,7 +396,7 @@ devices:
           <dl id="ssd-runtime" class="hardware-rows ssd-runtime"></dl>
           <ul id="ssd-format-jobs" class="note" aria-live="polite" hidden></ul>
         </article>
-        <article class="account">
+        <article class="account" id="ssd-migration-card">
           <h2><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#container"></use></svg>Docker 数据迁移</h2>
           <p id="ssd-migration-status" class="note" role="status"></p>
           <dl id="ssd-migration-plan" class="hardware-rows ssd-runtime" hidden></dl>

@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/otarecovery"
 )
 
 func oldRestoreCopy(jobID, itemID, path string) bool {
@@ -37,6 +39,36 @@ type restoreCopy struct {
 	Identity string `json:"identity"`
 }
 
+func restoreCopyMount(path string, mounts []resetMount) error {
+	if err := maintenancePathMount(path, mounts); err != nil {
+		return err
+	}
+	origin := coveringMount(path, mounts)
+	relative, err := filepath.Rel(origin.Target, path)
+	if err != nil || !filepath.IsAbs(origin.FSRoot) || origin.Source == "" {
+		return errors.New("无法核对旧副本在文件系统中的位置")
+	}
+	mountSource := func(mount resetMount) string {
+		source := strings.TrimSuffix(mount.Source, "["+mount.FSRoot+"]")
+		if strings.HasPrefix(source, "/dev/") {
+			if resolved, err := filepath.EvalSymlinks(source); err == nil {
+				return resolved
+			}
+		}
+		return source
+	}
+	source := mountSource(origin)
+	subtree := filepath.Join(origin.FSRoot, relative)
+	for _, mount := range mounts {
+		if mount.Target != "" && mount.Target != origin.Target && mount.Fstype == origin.Fstype &&
+			mountSource(mount) == source &&
+			filepath.IsAbs(mount.FSRoot) && mountedUnder(mount.FSRoot, subtree) {
+			return fmt.Errorf("旧副本仍被挂载：%s", mount.Target)
+		}
+	}
+	return nil
+}
+
 func (m *maintenance) restoreCopies(ctx context.Context, id string) (maintenanceJob, []restoreCopy, error) {
 	var job maintenanceJob
 	data, err := os.ReadFile(filepath.Join(m.dir, "jobs", id+".json"))
@@ -55,7 +87,7 @@ func (m *maintenance) restoreCopies(ctx context.Context, id string) (maintenance
 		if !oldRestoreCopy(id, itemID, path) {
 			continue
 		}
-		if err := maintenancePathMount(path, mounts); err != nil {
+		if err := restoreCopyMount(path, mounts); err != nil {
 			return job, nil, err
 		}
 		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
@@ -74,6 +106,43 @@ func (m *maintenance) restoreCopies(ctx context.Context, id string) (maintenance
 	return job, copies, nil
 }
 
+// Docker's snapshot lists host sources for both running and stopped containers,
+// as well as local volumes. Reject aliases and binds that cover a whole copy.
+func checkRestoreDockerReferences(copies []restoreCopy, paths map[string]string) error {
+	for _, copy := range copies {
+		for original, resolved := range paths {
+			if mountedUnder(original, copy.Path) || mountedUnder(resolved, copy.Path) ||
+				mountedUnder(copy.Path, resolved) {
+				return fmt.Errorf("Docker 容器或卷仍引用旧副本 %s（%s）", copy.Path, original)
+			}
+		}
+	}
+	return nil
+}
+
+func restoreCleanupDockerSnapshot(ctx context.Context, copies []restoreCopy) (otarecovery.DockerReferences, error) {
+	if len(copies) == 0 {
+		return otarecovery.DockerReferences{}, nil
+	}
+	// Devices without a Docker installation or existing Docker stores can
+	// clean up restore copies without trying to start an engine.
+	dockerPresent := false
+	for _, path := range []string{"/usr/bin/dockerd", "/run/docker.sock", managedDockerRoot, "/var/lib/docker"} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			dockerPresent = true
+			break
+		}
+	}
+	if !dockerPresent {
+		return otarecovery.DockerReferences{}, nil
+	}
+	snapshot, err := otarecovery.ReadDockerCleanupSnapshot(ctx)
+	if err != nil {
+		return snapshot, fmt.Errorf("无法确认 Docker 旧数据引用，继续保留副本：%w", err)
+	}
+	return snapshot, checkRestoreDockerReferences(copies, snapshot.Paths)
+}
+
 func (m *maintenance) cleanupRestoreCopies(w http.ResponseWriter, r *http.Request, owner string) {
 	id := r.URL.Query().Get("id")
 	if !opaqueID.MatchString(id) {
@@ -87,8 +156,8 @@ func (m *maintenance) cleanupRestoreCopies(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		defer unlock()
-		if resetPending(filepath.Join(m.dir, "restore-transaction.json")) {
-			maintenanceError(w, errors.New("有未收尾的还原事务，请先完成恢复"))
+		if pendingOTAOrRestore(m.dir) {
+			maintenanceError(w, errors.New("有未收尾的升级或还原事务，请先完成恢复"))
 			return
 		}
 	}
@@ -99,7 +168,30 @@ func (m *maintenance) cleanupRestoreCopies(w http.ResponseWriter, r *http.Reques
 		maintenanceError(w, err)
 		return
 	}
-	encoded, err := json.Marshal(copies)
+	const stale = "旧副本或停写范围已变化，请重新预览"
+	run, stop := context.WithTimeout(context.WithoutCancel(r.Context()), 90*time.Second)
+	defer stop()
+	snapshotCtx := ctx
+	var grant maintenanceGrant
+	if r.Method == http.MethodPost {
+		var ok bool
+		grant, ok = m.useGrant(r.URL.Query().Get("key"), "restore-cleanup", owner)
+		if !ok || grant.job != id {
+			maintenanceError(w, errors.New(stale))
+			return
+		}
+		snapshotCtx = run
+	}
+	snapshot, err := restoreCleanupDockerSnapshot(snapshotCtx, copies)
+	if err != nil {
+		maintenanceError(w, err)
+		return
+	}
+	pausesDocker := snapshot.Digest != ""
+	encoded, err := json.Marshal(struct {
+		Copies       []restoreCopy
+		PausesDocker bool
+	}{copies, pausesDocker})
 	if err != nil {
 		maintenanceError(w, err)
 		return
@@ -111,31 +203,47 @@ func (m *maintenance) cleanupRestoreCopies(w http.ResponseWriter, r *http.Reques
 			maintenanceError(w, err)
 			return
 		}
-		maintenanceJSON(w, map[string]any{"confirmation": key, "copies": copies})
+		maintenanceJSON(w, map[string]any{"confirmation": key, "copies": copies, "pausesDocker": pausesDocker})
+		return
+	}
+	if grant.revision != revision {
+		maintenanceError(w, errors.New(stale))
 		return
 	}
 
-	grant, ok := m.useGrant(r.URL.Query().Get("key"), "restore-cleanup", owner)
-	if !ok || grant.job != id || grant.revision != revision {
-		maintenanceError(w, errors.New("旧副本已变化或预览已过期，请重新核对"))
-		return
-	}
 	removed := 0
-	for _, copy := range copies {
-		if !realDirectory(filepath.Dir(copy.Path)) || directoryIdentity(copy.Path) != copy.Identity {
-			err = fmt.Errorf("旧副本目录已变化：%s", copy.Path)
-			break
+	remove := func() error {
+		for _, copy := range copies {
+			check, cancel := context.WithTimeout(run, 5*time.Second)
+			mounts, mountErr := readResetMounts(check)
+			cancel()
+			if mountErr != nil {
+				err = mountErr
+				break
+			}
+			if err = restoreCopyMount(copy.Path, mounts); err != nil {
+				break
+			}
+			if !realDirectory(filepath.Dir(copy.Path)) || directoryIdentity(copy.Path) != copy.Identity {
+				err = fmt.Errorf("旧副本目录已变化：%s", copy.Path)
+				break
+			}
+			if err = os.RemoveAll(copy.Path); err != nil {
+				break
+			}
+			if err = syncDirectory(filepath.Dir(copy.Path)); err != nil {
+				break
+			}
+			delete(job.Paths, copy.ID)
+			removed++
 		}
-		if err = os.RemoveAll(copy.Path); err != nil {
-			break
-		}
-		if err = syncDirectory(filepath.Dir(copy.Path)); err != nil {
-			break
-		}
-		delete(job.Paths, copy.ID)
-		removed++
+		return errors.Join(err, m.save(job))
 	}
-	err = errors.Join(err, m.save(job))
+	if pausesDocker {
+		err = otarecovery.WithDockerStopped(run, m.dir, snapshot, remove)
+	} else {
+		err = remove()
+	}
 	m.logs.add("audit", "info", id, fmt.Sprintf("已清理 %d 个还原旧副本", removed))
 	if err != nil {
 		maintenanceError(w, fmt.Errorf("已清理 %d 个旧副本，剩余项目请重新预览：%w", removed, err))

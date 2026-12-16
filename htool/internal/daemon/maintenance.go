@@ -306,6 +306,8 @@ func (m *maintenance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.firmwareOTA(w, r)
 	case "/api/v1/storage/reset-preview", "/api/v1/storage/reset":
 		m.factoryReset(w, r, owner)
+	case cleanupInventoryURL:
+		m.serveCleanupInventory(w, r)
 	case "/api/v1/storage/usage":
 		serveDirectoryStorageUsage(w, r)
 	case "/api/v1/storage/inventory":
@@ -327,7 +329,7 @@ func (m *maintenance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		visible := jobs[:min(len(jobs), 50):min(len(jobs), 50)]
 		for _, job := range jobs[len(visible):] {
-			if hasRestoreCopies(job) {
+			if hasRestoreCopies(job) || job.Kind == "upload" && job.State == "ready" {
 				visible = append(visible, job)
 			}
 		}
@@ -381,6 +383,10 @@ func (m *maintenance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer unlock()
+		if pendingOTAOrRestore(m.dir) {
+			maintenanceError(w, errMaintenanceBusy)
+			return
+		}
 		if err := os.Remove(filepath.Join(m.dir, "uploads", id+".tar.gz")); err != nil {
 			maintenanceError(w, err)
 			return

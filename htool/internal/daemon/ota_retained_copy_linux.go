@@ -45,11 +45,14 @@ func (m *maintenance) startOTARetainedCopy(req otaRuntimeRepairRequest, unlock f
 	if err != nil || strconv.FormatUint(id, 10) != req.Deployment || !copyOTARetainedPath(req.Source) || !otaProjectName.MatchString(req.Project) {
 		return errors.New("请输入保留部署编号、受支持的相对应用目录和项目名")
 	}
-	hold, err := otarecovery.ReadRuntimeHold("/", otarecovery.RuntimeHoldPath)
-	if err != nil || !hold.Protects(id) {
-		return errors.New("源部署不在当前待恢复任务中")
+	state, err := otarecovery.ReadRuntimeHold("/", otarecovery.RuntimeHoldPath)
+	if !adopt && errors.Is(err, os.ErrNotExist) {
+		state, err = otarecovery.ReadRuntimeHold("/", otarecovery.RuntimeCleanupPath)
 	}
-	if adopt && (hold.Reason != "docker-root" || hold.DataSource != id) {
+	if err != nil || !state.Protects(id) {
+		return errors.New("源部署不在当前保留记录中")
+	}
+	if adopt && (state.Reason != "docker-root" || state.DataSource != id) {
 		return errors.New("该部署不是已识别的活动 Docker 数据源")
 	}
 	root := filepath.Join("/run/houzzkit/sysroot/deployments", req.Deployment)
@@ -208,15 +211,17 @@ func (m *maintenance) copyOTARetained(job maintenanceJob, root string, unlock fu
 			return err
 		}
 		adopt := job.Kind == "ota-repair-docker"
-		flag := uint(unix.RENAME_NOREPLACE)
 		if adopt {
 			stopped, e := ssdEnginesStopped(ctx)
 			if e != nil || !stopped || validateOTACopyTarget(dst, mounts) != nil || !realDirectory(dst) || !otaEmptyDir(dst) {
 				return errors.New("Docker 运行时或空目标目录发生变化，未切换数据")
 			}
-			flag = unix.RENAME_EXCHANGE
-		}
-		if err := unix.Renameat2(unix.AT_FDCWD, stage, unix.AT_FDCWD, dst, flag); err != nil {
+			// Rename replaces an empty directory only. Exchange would move
+			// a concurrently populated target into our disposable staging path.
+			if err := os.Rename(stage, dst); err != nil {
+				return fmt.Errorf("无法发布 Docker 副本：%w", err)
+			}
+		} else if err := unix.Renameat2(unix.AT_FDCWD, stage, unix.AT_FDCWD, dst, unix.RENAME_NOREPLACE); err != nil {
 			return err
 		}
 		if err := errors.Join(syncDirectory(otaCopyRoot), syncDirectory(filepath.Dir(dst))); err != nil {

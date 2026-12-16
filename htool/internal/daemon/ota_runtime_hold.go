@@ -28,6 +28,17 @@ func inspectDirectoryRuntime(ctx context.Context) (reason string, manual bool, e
 	if _, err := otarecovery.ReadRuntimeHold("/", otarecovery.RuntimeCleanupPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", false, err
 	}
+	// Identify the active legacy store before checking its other dependencies.
+	// An unavailable SSD or an unverified bind must not hide the adoption step.
+	dockerRunning := runningServiceProcess(ctx, "docker.service", "dockerd") != ""
+	var root []byte
+	var rootErr error
+	if dockerRunning {
+		root, rootErr = docker(ctx, "info", "--format", "{{.DockerRootDir}}")
+		if rootErr == nil && strings.TrimSpace(string(root)) == "/var/lib/docker" {
+			return "docker-root", true, nil
+		}
+	}
 	if resetPending(sharedIdentityRoot + "/ota-apps-ssd") {
 		mounts, err := readResetMounts(ctx, "--task", "1")
 		if err != nil {
@@ -45,19 +56,8 @@ func inspectDirectoryRuntime(ctx context.Context) (reason string, manual bool, e
 		}
 		return "inventory", true, nil
 	}
-	if runningServiceProcess(ctx, "docker.service", "dockerd") == "" {
-		return "inventory", true, nil
-	}
-	root, err := docker(ctx, "info", "--format", "{{.DockerRootDir}}")
-	if err == nil && strings.TrimSpace(string(root)) == "/var/lib/docker" {
-		// The active Docker store itself needs adoption. If other mounts
-		// cannot be verified, refuse blind recovery through the workbench.
-		if err := checkDockerOTAMounts(ctx); err != nil {
-			return "inventory", true, nil
-		}
-		return "docker-root", true, nil
-	}
-	if err != nil || strings.TrimSpace(string(root)) != managedDockerRoot || containerdRoot(ctx) != "/userdata/containerd" {
+	if !dockerRunning || rootErr != nil || strings.TrimSpace(string(root)) != managedDockerRoot ||
+		containerdRoot(ctx) != "/userdata/containerd" {
 		return "inventory", true, nil
 	}
 	if err := checkDockerOTAMounts(ctx); err != nil {
@@ -103,6 +103,11 @@ func writeCandidateRuntimeHold(root, oldRoot string, oldID, newID uint64, reason
 			return errors.New("容器清理记录与当前部署不符")
 		}
 		state.Retained = append(state.Retained, pending.Retained...)
+		if !pending.Recovered {
+			state.Running = append(state.Running, pending.Running...)
+			slices.Sort(state.Running)
+			state.Running = slices.Compact(state.Running)
+		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

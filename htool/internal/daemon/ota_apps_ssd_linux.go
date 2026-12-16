@@ -61,6 +61,15 @@ func registerOTAAppsSSD(ctx context.Context) error {
 	if err != nil || !ssdMountMatches(target, disk) {
 		return errors.New("SSD 已变化，请重新核对")
 	}
+	id := ssdBindingID(binding)
+	if err := trustedIdentityRecord(otaAppsSSDRecord, true); err == nil {
+		raw, err := os.ReadFile(otaAppsSSDRecord)
+		if err != nil || strings.TrimSpace(string(raw)) != id {
+			return errors.New("已登记另一块应用 SSD，请先接回原盘")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	pinned, err := openSSDPinnedDir(ssdTarget, target.ID.String())
 	if err != nil {
 		return err
@@ -78,7 +87,7 @@ func registerOTAAppsSSD(ctx context.Context) error {
 	if err := verifiedOTAAppsSSD(ctx, false); err != nil {
 		return err
 	}
-	return atomicWrite(otaAppsSSDRecord, []byte(ssdBindingID(binding)+"\n"))
+	return atomicWrite(otaAppsSSDRecord, []byte(id+"\n"))
 }
 
 func otaAppsSSDMount(ctx context.Context, mounts []resetMount) (resetMount, error) {

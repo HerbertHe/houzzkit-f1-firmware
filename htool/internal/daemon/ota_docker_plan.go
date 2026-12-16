@@ -27,6 +27,7 @@ type otaDockerRepairPlan struct {
 	CandidateDefaults []string         `json:"candidateDefaults,omitempty"`
 	RuntimeHold       *otaRuntimeView  `json:"runtimeHold,omitempty"`
 	RuntimeCleanup    *otaRuntimeView  `json:"runtimeCleanup,omitempty"`
+	DockerResume      bool             `json:"dockerResume,omitempty"`
 	CopyJobs          []maintenanceJob `json:"copyJobs,omitempty"`
 	Items             []otaDockerData  `json:"items"`
 	ReviewCount       int              `json:"reviewCount"`
@@ -101,9 +102,12 @@ func (m *maintenance) serveOTADockerRepairPlan(w http.ResponseWriter, r *http.Re
 	if state, err := otarecovery.ReadRuntimeHold("/", otarecovery.RuntimeCleanupPath); err == nil {
 		plan.RuntimeCleanup = runtimeView(state)
 	}
+	if state, err := readPausedRuntime(m.dir); err == nil {
+		plan.DockerResume = state.RestartDocker
+	}
 	if jobs, err := m.jobs(); err == nil {
 		for _, job := range jobs {
-			if (job.Kind == "ota-repair-copy" || job.Kind == "ota-repair-docker") && len(plan.CopyJobs) < 10 {
+			if strings.HasPrefix(job.Kind, "ota-repair-") && len(plan.CopyJobs) < 10 {
 				plan.CopyJobs = append(plan.CopyJobs, job)
 			}
 		}
@@ -117,10 +121,13 @@ type otaRuntimeView struct {
 	Retained   []string `json:"retained"`
 	Reason     string   `json:"reason"`
 	Manual     bool     `json:"manual"`
+	Recovered  bool     `json:"recovered"`
+	Revision   string   `json:"revision"`
 }
 
 func runtimeView(state otarecovery.RuntimeHold) *otaRuntimeView {
-	view := &otaRuntimeView{Deployment: strconv.FormatUint(state.Deployment, 10), Reason: state.Reason, Manual: state.Manual}
+	view := &otaRuntimeView{Deployment: strconv.FormatUint(state.Deployment, 10), Reason: state.Reason,
+		Manual: state.Manual, Recovered: state.Recovered, Revision: state.CleanupRevision()}
 	if state.DataSource != 0 {
 		view.DataSource = strconv.FormatUint(state.DataSource, 10)
 	}

@@ -24,10 +24,18 @@ type otaContainer struct {
 }
 
 func checkDockerOTAMounts(ctx context.Context) error {
+	return checkDockerOTAReferences(ctx, nil)
+}
+
+func checkDockerOTAReferences(ctx context.Context, record func(string) error) error {
 	var blockers []error
 	err := inspectDockerOTAMounts(ctx, false, true, func(item otaDockerData) {
 		if item.State == "review" {
 			blockers = append(blockers, fmt.Errorf("%s 的 %q：%s", item.Name, item.Path, item.Detail))
+		} else if record != nil && item.State == "protected" {
+			if err := record(item.Path); err != nil {
+				blockers = append(blockers, err)
+			}
 		}
 	})
 	return errors.Join(err, errors.Join(blockers...))
@@ -140,6 +148,9 @@ func inspectDockerOTAMounts(ctx context.Context, projects, dockerRunning bool, e
 		case volume.Driver == "local" && (slices.Contains(flags, "bind") || slices.Contains(flags, "rbind") || filepath.IsAbs(device)):
 			check(name, device, true, false)
 		case !projects:
+			if filepath.IsAbs(volume.Mountpoint) {
+				check(name, volume.Mountpoint, true, false)
+			}
 		case volume.Driver != "local" || device != "" || len(volume.Options) != 0:
 			emit(otaDockerData{Name: name, State: "review", Detail: "请核对外部卷的后端、凭据和升级后可用性"})
 		default:

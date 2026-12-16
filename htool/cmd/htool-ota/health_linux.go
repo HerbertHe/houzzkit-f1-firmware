@@ -30,18 +30,20 @@ const sharedControlDir = "/userdata/.houzzkit-ota-control"
 const otaReserveBytes = 512 << 20
 
 type deviceTask struct {
-	Control       otarecovery.BootRecord `json:"control"`
-	Installed     fwcheck.Metadata       `json:"installed"`
-	Candidate     fwcheck.Metadata       `json:"candidate"`
-	State         otarecovery.State      `json:"state"`
-	Partitions    deviceLayout           `json:"partitions"`
-	Completed     bool                   `json:"completed,omitempty"`
-	Result        string                 `json:"result,omitempty"`
-	Management    []managementAddress    `json:"management,omitempty"`
-	Network       *managementNetwork     `json:"network,omitempty"`
-	SSDContainers []string               `json:"ssd_containers,omitempty"`
-	PanelBytes    uint64                 `json:"panel_bytes,omitempty"`
-	WebRepair     bool                   `json:"web_repair,omitempty"`
+	Control          otarecovery.BootRecord        `json:"control"`
+	Installed        fwcheck.Metadata              `json:"installed"`
+	Candidate        fwcheck.Metadata              `json:"candidate"`
+	State            otarecovery.State             `json:"state"`
+	Partitions       deviceLayout                  `json:"partitions"`
+	Completed        bool                          `json:"completed,omitempty"`
+	Result           string                        `json:"result,omitempty"`
+	Management       []managementAddress           `json:"management,omitempty"`
+	Network          *managementNetwork            `json:"network,omitempty"`
+	SSDContainers    []string                      `json:"ssd_containers,omitempty"`
+	DockerReferences *otarecovery.DockerReferences `json:"docker_references,omitempty"`
+	CleanupDone      bool                          `json:"cleanup_done,omitempty"`
+	PanelBytes       uint64                        `json:"panel_bytes,omitempty"`
+	WebRepair        bool                          `json:"web_repair,omitempty"`
 }
 
 const otaTask = sharedControlDir + "/task.json"
@@ -232,6 +234,11 @@ func normalOTALayout(ctx context.Context) (deviceLayout, [4]string, error) {
 }
 
 func runtimeAllowed() error {
+	guard, err := lockRuntimeCleanup(syscall.LOCK_SH)
+	if err != nil {
+		return errors.New("旧部署清理期间暂停 Docker 和 containerd 启动")
+	}
+	defer guard.Close()
 	var installed fwcheck.Metadata
 	if err := readTrustedJSON(firmwareMetadata, false, &installed); err != nil {
 		return err
@@ -363,6 +370,18 @@ func confirmDevice() error {
 	if err != nil {
 		return err
 	}
+	// Protect the interval between committing the trial and removing its
+	// predecessor. If confirmation already happened on a prior boot, Docker
+	// could have acquired new references, so defer deletion to the workbench.
+	var guard *os.File
+	deferPredecessor := current.Phase == otarecovery.BootConfirmed
+	if installed.Layout == otabundle.DirectoryLayout && !deferPredecessor {
+		guard, err = lockRuntimeCleanup(syscall.LOCK_EX)
+		if err != nil {
+			return err
+		}
+		defer guard.Close()
+	}
 	if current.Phase == otarecovery.BootTrialUsed || current.Phase == otarecovery.BootRestored {
 		var task deviceTask
 		if err := readTrustedJSON(otaTask, true, &task); err != nil {
@@ -437,6 +456,7 @@ func confirmDevice() error {
 	if err := writeDeviceJSON(filepath.Join(provisionedOTA, "device.json"), layout); err != nil {
 		return err
 	}
+	restartRuntime := false
 	if _, err := os.Lstat(otaTask); err == nil {
 		var task deviceTask
 		if err := readTrustedJSON(otaTask, true, &task); err != nil {
@@ -454,20 +474,31 @@ func confirmDevice() error {
 			}
 		}
 		if _, err := os.Lstat(otarecovery.RuntimeHoldPath); errors.Is(err, os.ErrNotExist) {
-			// Queue the resume unit explicitly. Docker may already have started
-			// after the boot-control commit, before the recovery list was saved.
-			if err := exec.CommandContext(ctx, "/usr/bin/systemctl", "--no-block", "start",
-				"containerd.service", "docker.socket", "docker.service", "htool-ssd-resume.service").Run(); err != nil {
-				return fmt.Errorf("failed to queue confirmed container runtime startup: %w", err)
-			}
+			restartRuntime = true
 		} else if err != nil {
 			return err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := cleanCompletedTask(installed, current); err != nil {
-		return err
+	startRuntime := func() error {
+		if guard != nil {
+			guard.Close()
+		}
+		if !restartRuntime {
+			return nil
+		}
+		// Cleanup can take most of the health-check budget. Queue runtime
+		// recovery with a fresh timeout before discarding the OTA journal.
+		resume, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		return exec.CommandContext(resume, "/usr/bin/systemctl", "--no-block", "start",
+			"containerd.service", "docker.socket", "docker.service", "htool-ssd-resume.service").Run()
+	}
+	if err := cleanCompletedTask(installed, current, deferPredecessor, startRuntime); err != nil {
+		// A failed cleanup should not keep a confirmed system's applications
+		// offline. The task is retained, so a failed start can be retried.
+		return errors.Join(err, startRuntime())
 	}
 	if _, err := os.Lstat("/etc/htool/ota-panel.json"); err == nil {
 		return exec.CommandContext(ctx, "/usr/bin/systemctl", "--no-block", "start", "htool-ota-panel.service").Run()
@@ -477,7 +508,7 @@ func confirmDevice() error {
 	return nil
 }
 
-func cleanCompletedTask(installed fwcheck.Metadata, current otarecovery.BootRecord) error {
+func cleanCompletedTask(installed fwcheck.Metadata, current otarecovery.BootRecord, deferPredecessor bool, startRuntime func() error) error {
 	if _, err := os.Lstat(otaTask); errors.Is(err, os.ErrNotExist) {
 		return nil
 	} else if err != nil {
@@ -510,6 +541,17 @@ func cleanCompletedTask(installed fwcheck.Metadata, current otarecovery.BootReco
 		task.Result = "installed"
 	} else if task.Result == "" || task.Result == "installed" {
 		task.Result = "trial-failed"
+	}
+	var obsolete uint64
+	if installed.Layout == otabundle.DirectoryLayout {
+		var err error
+		obsolete, err = recoveryCleanupID(current, task, installed)
+		if err != nil {
+			return err
+		}
+	}
+	if task.CleanupDone {
+		return finishCompletedTask(task, startRuntime)
 	}
 	record := struct {
 		Version       string `json:"version"`
@@ -546,35 +588,17 @@ func cleanCompletedTask(installed fwcheck.Metadata, current otarecovery.BootReco
 		return err
 	}
 	if installed.Layout == otabundle.DirectoryLayout {
-		disk, err := runningDirectoryDisk(context.Background(), current.ConfirmedSequence)
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer cancel()
+		if candidate && !deferPredecessor {
+			deferPredecessor = task.DockerReferences == nil || verifyDockerReferences(ctx, "ota-docker-store-digest", *task.DockerReferences) != nil
+		}
+		disk, err := runningDirectoryDisk(ctx, current.ConfirmedSequence)
 		if err != nil {
 			return err
 		}
-		obsolete := task.Control.TrialSequence
-		if candidate {
-			obsolete = task.Control.ConfirmedSequence
-		}
-		if obsolete == 0 || obsolete == current.ConfirmedSequence {
-			return errors.New("refusing to remove active directory OTA deployment")
-		}
-		hold, holdErr := otarecovery.ReadRuntimeHold("/", otarecovery.RuntimeHoldPath)
-		if holdErr != nil && !errors.Is(holdErr, os.ErrNotExist) {
-			return holdErr
-		}
-		if holdErr == nil && hold.Deployment != current.ConfirmedSequence {
-			return errors.New("OTA runtime hold does not match the running deployment")
-		}
-		cleanup, cleanupErr := otarecovery.ReadRuntimeHold("/", otarecovery.RuntimeCleanupPath)
-		if cleanupErr != nil && !errors.Is(cleanupErr, os.ErrNotExist) {
-			return cleanupErr
-		}
-		if cleanupErr == nil && cleanup.Deployment != current.ConfirmedSequence {
-			return errors.New("OTA runtime cleanup does not match current deployment")
-		}
-		if !candidate || (!hold.Protects(obsolete) && !cleanup.Protects(obsolete)) {
-			if err := removeCandidateDirectories(disk, obsolete, false); err != nil {
-				return err
-			}
+		if err := finishDirectoryCleanup(disk, "/", current.ConfirmedSequence, obsolete, deferPredecessor); err != nil {
+			return err
 		}
 	}
 	if task.Result != "handoff-interrupted" || installed.Layout == otabundle.DirectoryLayout {
@@ -591,6 +615,17 @@ func cleanCompletedTask(installed fwcheck.Metadata, current otarecovery.BootReco
 		if err := os.RemoveAll(filepath.Join(sharedControlDir, "onepanel")); err != nil {
 			return err
 		}
+	}
+	task.CleanupDone = true
+	if err := writeDeviceJSON(otaTask, task); err != nil {
+		return err
+	}
+	return finishCompletedTask(task, startRuntime)
+}
+
+func finishCompletedTask(task deviceTask, startRuntime func() error) error {
+	if err := startRuntime(); err != nil {
+		return fmt.Errorf("failed to queue confirmed container runtime startup: %w", err)
 	}
 	if err := removePendingTask(); err != nil {
 		return err

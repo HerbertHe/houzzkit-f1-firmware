@@ -157,6 +157,13 @@ func (m *maintenance) recover() error {
 		}
 		switch job.State {
 		case "running", "transferring", "queued":
+			if job.Kind == "ota-repair-prune" {
+				job.State, job.Detail = "interrupted", "旧部署清理中断。请刷新保留记录并核对容器服务后重试。"
+				if err := m.save(job); err != nil {
+					return err
+				}
+				continue
+			}
 			if job.Kind == "storage-format" {
 				job.State, job.Detail = "interrupted", job.Detail+"。格式化中断，请检查磁盘并重新预览。"
 				if err := m.save(job); err != nil {
@@ -706,7 +713,11 @@ func runMaintenance(listener net.Listener) error {
 		if recoveryErr := recoverSSDMigration(); recoveryErr != nil {
 			log.Printf("maintenance: recover SSD migration: %v", recoveryErr)
 		}
-		if state, _ := readSSDMigration(); state.State != "active" {
+		cleanupRecovery, recoveryErr := queueCleanupDockerRecovery(m.dir)
+		if recoveryErr != nil {
+			log.Printf("maintenance: queue Docker cleanup recovery: %v", recoveryErr)
+		}
+		if state, _ := readSSDMigration(); !cleanupRecovery && recoveryErr == nil && state.State != "active" {
 			if resumeErr := resumeApplications(m.dir); resumeErr != nil {
 				log.Printf("maintenance: resume services: %v", resumeErr)
 			}

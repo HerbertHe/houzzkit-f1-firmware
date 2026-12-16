@@ -834,8 +834,11 @@ func recoverSSDMigration() error {
 func resumeSSDMigrationApplications() error {
 	state, err := readSSDMigration()
 	paused := filepath.Join(maintenanceDir, "paused-runtime.json")
-	if err != nil || state.blocksRuntime() || !state.Recovery && state.State != "active" {
+	if err != nil || state.blocksRuntime() {
 		return err
+	}
+	if !state.Recovery && state.State != "active" && !resetPending(paused) {
+		return nil
 	}
 	if state.State == "active" && !state.Recovery && !resetPending(paused) && !resetPending(panelRootMarker) {
 		return nil
@@ -885,7 +888,7 @@ func resumeSSDMigrationApplications() error {
 		}()
 	}
 	var pausedErr error
-	if (state.State == "active" || state.State == "returned") && resetPending(paused) {
+	if resetPending(paused) {
 		pausedErr = resumeApplications(maintenanceDir)
 	}
 	if !state.Recovery {

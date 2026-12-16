@@ -74,8 +74,15 @@ func prepareDirectoryIdentity(value, previous string) error {
 		}
 	}
 	docker, dockerErr := dockerOTAChanges(oldEtc)
-	if reason == "" && dockerErr != nil {
-		return dockerErr
+	if reason == "" {
+		switch {
+		case previous != "":
+			// The daemon configuration does not show where containers and volumes
+			// point. Keep the predecessor until its application data is checked.
+			reason, manual = "inventory", true
+		case dockerErr != nil:
+			return dockerErr
+		}
 	}
 	if oldIDText != "" {
 		oldID, err := strconv.ParseUint(oldIDText, 10, 64)

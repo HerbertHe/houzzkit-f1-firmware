@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -312,39 +313,125 @@ func writableDirectoryBoot(disk directoryDisk, operation func(string) error) err
 	return errors.Join(err, os.Remove(temp))
 }
 
+var errDeploymentMounted = errors.New("refusing to remove a mounted deployment")
+
+func deploymentDirectory(parent string) (string, error) {
+	dir := filepath.Join(parent, "deployments")
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return "", err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || stat.Uid != 0 || !info.IsDir() || info.Mode().Perm()&0022 != 0 {
+		return "", fmt.Errorf("unsafe deployment directory: %s", dir)
+	}
+	return dir, nil
+}
+
 func removeCandidateDirectories(disk directoryDisk, seq uint64, stagingOnly bool) error {
 	if seq == 0 {
 		return errors.New("invalid deployment cleanup sequence")
 	}
-	remove := func(parent string) error {
-		targets := []string{stagedDirectory(parent, seq)}
-		if !stagingOnly {
-			targets = append(targets, deploymentPath(parent, seq))
-		}
+	return writableDirectoryBoot(disk, func(boot string) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		mounts, err := actualMounts(ctx)
 		if err != nil {
 			return err
 		}
-		for _, target := range targets {
-			for _, mount := range mounts {
-				if mount.Target == target || strings.HasPrefix(mount.Target, target+"/") {
-					return fmt.Errorf("refusing to remove a mounted deployment: %s", mount.Target)
+		parents := []struct{ path, device string }{
+			{physicalRoot, disk.root.Device}, {boot, disk.boot.Device},
+		}
+		var trees []obsoleteDeploymentTree
+		for _, parent := range parents {
+			dir, err := deploymentDirectory(parent.path)
+			if err != nil {
+				return err
+			}
+			if !slices.ContainsFunc(mounts, func(m mountedFilesystem) bool {
+				return m.Target == parent.path && m.Device == parent.device && m.Root == "/" && m.Type == "ext4"
+			}) {
+				return fmt.Errorf("cannot verify deployment filesystem at %s", parent.path)
+			}
+			paths := []string{stagedDirectory(parent.path, seq)}
+			if !stagingOnly {
+				paths = append(paths, deploymentPath(parent.path, seq))
+			}
+			for _, target := range paths {
+				subtree := strings.TrimPrefix(target, parent.path)
+				for _, m := range mounts {
+					if m.Target == dir || m.Target == target || strings.HasPrefix(m.Target, target+"/") ||
+						m.Device == parent.device && (m.Root == subtree || strings.HasPrefix(m.Root, subtree+"/")) {
+						return fmt.Errorf("%w: %s", errDeploymentMounted, m.Target)
+					}
 				}
 			}
+			trees = append(trees, obsoleteDeploymentTree{dir: dir, paths: paths})
 		}
-		for _, target := range targets {
-			if err := os.RemoveAll(target); err != nil {
+		return removeObsoleteDeploymentTrees(trees)
+	})
+}
+
+type obsoleteDeploymentTree struct {
+	dir   string
+	paths []string
+}
+
+func removeObsoleteDeploymentTrees(trees []obsoleteDeploymentTree) error {
+	for _, tree := range trees {
+		for _, path := range tree.paths {
+			if err := os.RemoveAll(path); err != nil {
 				return err
 			}
 		}
-		return syncDir(filepath.Join(parent, "deployments"))
+		// Commit each filesystem before moving to the next. Missing paths
+		// are normal on retry, including after the last unlink but before sync.
+		if err := syncDir(tree.dir); err != nil {
+			return err
+		}
 	}
-	if err := remove(physicalRoot); err != nil {
+	return nil
+}
+
+// finishDirectoryCleanup retires an obsolete boot target after the selected
+// deployment is confirmed. Busy predecessors remain available to maintenance.
+func finishDirectoryCleanup(disk directoryDisk, root string, active, obsolete uint64, deferPredecessor bool) error {
+	if obsolete == 0 || obsolete == active {
+		return errors.New("refusing to remove active directory OTA deployment")
+	}
+	if obsolete > active {
+		// A failed trial cannot appear in the predecessor's retention records.
+		return removeCandidateDirectories(disk, obsolete, false)
+	}
+	retained, err := otarecovery.RetainsDeployment(root, active, obsolete)
+	if err != nil || retained {
 		return err
 	}
-	return writableDirectoryBoot(disk, remove)
+	if !deferPredecessor {
+		if err := removeCandidateDirectories(disk, obsolete, false); !errors.Is(err, errDeploymentMounted) {
+			return err
+		}
+	}
+	path := otarecovery.RuntimeHoldPath
+	state, err := otarecovery.ReadRuntimeHold(root, path)
+	if errors.Is(err, os.ErrNotExist) {
+		path = otarecovery.RuntimeCleanupPath
+		state, err = otarecovery.ReadRuntimeHold(root, path)
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		state = otarecovery.RuntimeHold{Deployment: active, Reason: otarecovery.RuntimeReasonMount, Recovered: true}
+		if deferPredecessor {
+			state.Reason, state.Recovered = "inventory", false
+		}
+	} else if err != nil {
+		return err
+	}
+	state.Retained = append(state.Retained, obsolete)
+	slices.Sort(state.Retained)
+	if err := state.Validate(); err != nil {
+		return err
+	}
+	return writeDeviceJSON(filepath.Join(root, path), state)
 }
 
 func clearDirectoryStage(disk directoryDisk) error {
@@ -421,10 +508,16 @@ func extractDirectoryCandidate(disk directoryDisk, m otabundle.Manifest, id uint
 	}
 	return writableDirectoryBoot(disk, func(boot string) error {
 		dirs := [2]string{stagedDirectory(boot, id), stagedDirectory(physicalRoot, id)}
+		for _, parent := range []string{boot, physicalRoot} {
+			if _, err := deploymentDirectory(parent); err != nil {
+				return err
+			}
+		}
 		success := false
+		var created []string
 		defer func() {
 			if !success {
-				for _, dir := range dirs {
+				for _, dir := range created {
 					_ = os.RemoveAll(dir)
 				}
 			}
@@ -433,6 +526,7 @@ func extractDirectoryCandidate(disk directoryDisk, m otabundle.Manifest, id uint
 			if err := os.Mkdir(dir, 0700); err != nil {
 				return err
 			}
+			created = append(created, dir)
 		}
 		err := streamDirectoryArchives(m, func(i int, input io.Reader) error {
 			cmd := exec.Command("/usr/bin/tar", "--extract", "--file=-", "--directory", dirs[i],
@@ -583,12 +677,21 @@ func directoryInstall(installed fwcheck.Metadata, version string) (result error)
 		// A partial replay is not an installable candidate; download can reuse the archives.
 		return errors.Join(err, invalidateReady(), removeCandidateDirectories(disk, id, true))
 	}
+	var references *otarecovery.DockerReferences
+	if runtime.Reason == "" {
+		// A large or unavailable proof postpones cleanup, never the upgrade.
+		var snapshot otarecovery.DockerReferences
+		out, err := exec.CommandContext(ctx, "/usr/local/bin/htoold", "ota-docker-store-snapshot").Output()
+		if err == nil && len(out) <= 16<<10 && json.Unmarshal(out, &snapshot) == nil && len(snapshot.Digest) == 64 {
+			references = &snapshot
+		}
+	}
 	latest, err := directoryRuntimePlan(ctx)
 	if err != nil || latest != runtime {
 		return errors.Join(errors.New("容器或存储状态在 OTA 交接中发生变化，请重新检查"), err,
 			invalidateReady(), removeCandidateDirectories(disk, id, true))
 	}
-	return promoteDirectory(disk, f, current, installed, candidate, m.Version, digest, id, management, &network, running,
+	return promoteDirectory(disk, f, current, installed, candidate, m.Version, digest, id, management, &network, running, references,
 		func() error { return exec.CommandContext(ctx, "/usr/bin/systemctl", "--no-block", "reboot").Run() })
 }
 
@@ -612,12 +715,12 @@ func directoryRuntimePlan(ctx context.Context) (directoryRuntimeStatus, error) {
 }
 
 func promoteDirectory(disk directoryDisk, f *os.File, current otarecovery.BootRecord, installed, candidate fwcheck.Metadata,
-	version string, digest [32]byte, id uint64, management []managementAddress, network *managementNetwork, running []string, restart func() error) (result error) {
+	version string, digest [32]byte, id uint64, management []managementAddress, network *managementNetwork, running []string, references *otarecovery.DockerReferences, restart func() error) (result error) {
 	newRoot := stagedDirectory(physicalRoot, id)
 	ready := otarecovery.BootRecord{Generation: current.Generation + 1, Phase: otarecovery.BootReady,
 		ConfirmedSequence: current.ConfirmedSequence, TrialSequence: id, ManifestSHA256: digest}
 	task := deviceTask{Control: ready, Installed: installed, Candidate: candidate, Management: management,
-		Network: network, SSDContainers: running, State: otarecovery.State{Phase: otarecovery.Ready}, WebRepair: restart == nil}
+		Network: network, SSDContainers: running, DockerReferences: references, State: otarecovery.State{Phase: otarecovery.Ready}, WebRepair: restart == nil}
 	raw, err := json.Marshal(task)
 	if err != nil || len(raw) > otabundle.MaxManifest-1024 {
 		return errors.New("OTA recovery record exceeds the supported size")

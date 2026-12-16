@@ -20,3 +20,20 @@ func TestRuntimeHoldGuardsSourceAndCurrentDeployment(t *testing.T) {
 		}
 	}
 }
+
+func TestCleanupRevisionBindsApprovedDeployments(t *testing.T) {
+	state := RuntimeHold{Deployment: 125, Retained: []uint64{110, 120}, Reason: "inventory", Recovered: true}
+	approved := state.CleanupRevision()
+	if len(approved) != 64 || state.CleanupRevision() != approved {
+		t.Fatal("cleanup revision is not reproducible")
+	}
+	state.Retained = append(state.Retained, 121)
+	if state.CleanupRevision() == approved {
+		t.Fatal("approval remained valid after a new deployment was retained")
+	}
+	state.Retained = []uint64{110, 120}
+	state.Deployment++
+	if state.CleanupRevision() == approved {
+		t.Fatal("approval remained valid after the current deployment changed")
+	}
+}

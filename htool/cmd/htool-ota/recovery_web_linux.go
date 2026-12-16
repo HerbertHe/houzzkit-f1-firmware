@@ -271,7 +271,7 @@ func repairFromUpload(disk directoryDisk, next recoveryNextFile, status func(str
 		return err
 	}
 	status("正在部署")
-	return promoteDirectory(disk, f, current, installed, candidate, m.Version, sha256.Sum256(raw), id, nil, nil, nil, nil)
+	return promoteDirectory(disk, f, current, installed, candidate, m.Version, sha256.Sum256(raw), id, nil, nil, nil, nil, nil)
 }
 
 // The previous OS may never have reached its normal cleanup service.
@@ -283,39 +283,62 @@ func finishRepairTask(disk directoryDisk, f *os.File, current otarecovery.BootRe
 	if err := readTrustedJSON(otaTask, true, &task); err != nil {
 		return current, err
 	}
-	if task.Installed.Layout != otabundle.DirectoryLayout || task.Control.ConfirmedSequence == 0 ||
-		task.Control.TrialSequence <= task.Control.ConfirmedSequence {
-		return current, errors.New("恢复任务与启动控制记录不一致")
+	obsolete, err := recoveryCleanupID(current, task, installed)
+	if err != nil {
+		return current, err
 	}
-	obsolete := task.Control.TrialSequence
-	if current.Phase == otarecovery.BootConfirmed && current.ConfirmedSequence == task.Control.TrialSequence {
-		var err error
-		obsolete, err = confirmedRepairCleanupID(current, task, installed)
-		if err != nil {
-			return current, err
-		}
-	} else if task.Control.ConfirmedSequence != current.ConfirmedSequence {
-		return current, errors.New("恢复任务与启动控制记录不一致")
-	} else if current.Phase == otarecovery.BootRestored {
-		if !task.Completed || current.TrialSequence != task.Control.TrialSequence || current.ManifestSHA256 != task.Control.ManifestSHA256 {
-			return current, errors.New("无法确认上次试启动的回滚结果")
-		}
+	if current.Phase == otarecovery.BootRestored {
 		next := otarecovery.BootRecord{Generation: current.Generation + 1, Phase: otarecovery.BootConfirmed,
 			ConfirmedSequence: current.ConfirmedSequence}
 		if err := otarecovery.CommitBootControl(f, current, next); err != nil {
 			return current, err
 		}
 		current = next
-	} else if !task.Completed && current.Generation != task.Control.Generation-1 {
-		return current, errors.New("存在未完成的 OTA 事务")
 	}
-	if obsolete == 0 || obsolete == current.ConfirmedSequence {
-		return current, errors.New("恢复清理不能删除已确认部署")
+	if task.CleanupDone {
+		return current, removePendingTask()
 	}
-	if err := removeCandidateDirectories(disk, obsolete, false); err != nil {
+	root := deploymentPath(physicalRoot, current.ConfirmedSequence)
+	if err := finishDirectoryCleanup(disk, root, current.ConfirmedSequence, obsolete, true); err != nil {
 		return current, err
 	}
 	return current, removePendingTask()
+}
+
+func recoveryCleanupID(current otarecovery.BootRecord, task deviceTask, installed fwcheck.Metadata) (uint64, error) {
+	control := task.Control
+	if task.Installed.Layout != otabundle.DirectoryLayout || task.Candidate.Layout != otabundle.DirectoryLayout ||
+		control.Phase != otarecovery.BootReady || control.Generation < 2 ||
+		control.ConfirmedSequence == 0 || control.TrialSequence <= control.ConfirmedSequence ||
+		control.ManifestSHA256 == [32]byte{} {
+		return 0, errors.New("恢复任务与启动控制记录不一致")
+	}
+	if current.Phase == otarecovery.BootConfirmed && current.ConfirmedSequence == control.TrialSequence {
+		return confirmedRepairCleanupID(current, task, installed)
+	}
+	if current.ConfirmedSequence != control.ConfirmedSequence || installed != task.Installed {
+		return 0, errors.New("当前部署与回滚任务记录不一致")
+	}
+	switch current.Phase {
+	case otarecovery.BootRestored:
+		if !task.Completed || current.Generation <= control.Generation || current.TrialSequence != control.TrialSequence ||
+			current.ManifestSHA256 != control.ManifestSHA256 {
+			return 0, errors.New("无法确认上次试启动的回滚结果")
+		}
+	case otarecovery.BootConfirmed:
+		if !task.Completed {
+			// A canceled handoff can leave either the predecessor record or
+			// the next confirmed record in place before the task is marked.
+			if current.Generation != control.Generation-1 && current.Generation != control.Generation+1 {
+				return 0, errors.New("存在未完成的 OTA 事务")
+			}
+		} else if current.Generation < control.Generation || task.Result == "installed" {
+			return 0, errors.New("回滚任务与已确认的启动记录不一致")
+		}
+	default:
+		return 0, errors.New("启动控制记录尚未处于可恢复状态")
+	}
+	return control.TrialSequence, nil
 }
 
 func confirmedRepairCleanupID(current otarecovery.BootRecord, task deviceTask, installed fwcheck.Metadata) (uint64, error) {

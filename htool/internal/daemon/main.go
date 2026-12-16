@@ -205,6 +205,18 @@ func Run() {
 		}
 		return
 	}
+	if len(os.Args) == 2 && (os.Args[1] == "check-ota-runtime-cleanup" || os.Args[1] == "ota-docker-reference-digest" ||
+		os.Args[1] == "ota-docker-store-snapshot" || os.Args[1] == "ota-docker-store-digest") {
+		if os.Geteuid() != 0 {
+			log.Fatal("OTA runtime inspection requires root")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := reportOTADockerReferences(ctx, os.Args[1]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "ota-runtime-plan" {
 		if os.Geteuid() != 0 {
 			log.Fatal("OTA runtime inspection requires root")

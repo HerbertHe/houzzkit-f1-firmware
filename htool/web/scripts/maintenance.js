@@ -216,7 +216,9 @@ function authorizeMaintenance(description) {
     const copyForm = byId("ota-copy-retained");
     const copyDeployment = byId("ota-copy-deployment");
     const resumeRuntime = byId("ota-resume-runtime");
+    const confirmRecreated = byId("ota-confirm-recreated");
     const cleanupRetained = byId("ota-clean-retained");
+    const resumeCleanupApps = byId("ota-resume-cleanup-apps");
     const repairDefaults = byId("ota-fix-docker-defaults");
     let repairState;
     let repairInFlight = false;
@@ -232,8 +234,8 @@ function authorizeMaintenance(description) {
           headers: {"Content-Type": "application/json", "X-Htool-Password": encodeURIComponent(password)},
           body: JSON.stringify({action, ...fields})
         });
-        runtimeRepair.textContent = response.state === "queued" ? "提取已排队，可在维护任务中查看。" : "操作已受理，可刷新检查结果。";
-        if (response.state !== "queued") planButton.click();
+        runtimeRepair.textContent = response.state === "queued" ? "任务已提交，可刷新查看进度。" : "操作已受理，可刷新检查结果。";
+        planButton.click();
       } catch (error) {
         runtimeRepair.textContent = error.message;
       } finally {
@@ -249,9 +251,14 @@ function authorizeMaintenance(description) {
     resumeRuntime.addEventListener("click", () => applyRepair("resume-runtime",
       "请确认数据已落在受管存储，旧容器的绑定和卷也已核对。恢复后容器可能立即写入数据。",
       {deployment: repairState?.deployment}));
-    cleanupRetained.addEventListener("click", () => applyRepair("cleanup",
-      "永久清理所列旧部署。请先确认其中所有应用数据已迁出并验证，且已有需要的备份。",
+    confirmRecreated.addEventListener("click", () => applyRepair("resume-recreated",
+      "确认缺失的旧容器已重建，数据、挂载和服务均已核对？仍存在的旧容器会继续尝试启动。",
       {deployment: repairState?.deployment}));
+    resumeCleanupApps.addEventListener("click", () => applyRepair("resume-cleanup-apps", "重试恢复旧部署清理前运行的 Docker 应用？"));
+    cleanupRetained.addEventListener("click", () => applyRepair("cleanup",
+      "永久清理旧部署 " + (repairState?.retained || []).join("、") +
+        "。操作会暂时停止 Docker。请先确认这些部署中的应用数据已迁出并验证。",
+      {deployment: repairState?.deployment, revision: repairState?.revision}));
     copyForm.addEventListener("submit", (event) => {
       event.preventDefault();
       applyRepair("copy-project", "确认提取保留部署中的目录？原部署和原数据继续保留。", {
@@ -261,12 +268,16 @@ function authorizeMaintenance(description) {
     function renderRuntimeRepair(plan) {
       repairState = plan.runtimeHold || plan.runtimeCleanup;
       repairDefaults.hidden = !plan.candidateDefaults?.length;
-      resumeRuntime.hidden = !repairState;
+      resumeRuntime.hidden = !repairState || repairState.recovered;
+      confirmRecreated.hidden = !plan.runtimeCleanup || plan.runtimeCleanup.recovered;
       byId("ota-copy-docker-root").hidden = !plan.runtimeHold?.dataSource;
-      cleanupRetained.hidden = !plan.runtimeCleanup;
-      copyForm.hidden = !plan.runtimeHold;
+      cleanupRetained.hidden = !plan.runtimeCleanup?.recovered;
+      const pruning = (plan.copyJobs || []).some(job => job.kind === "ota-repair-prune" && job.state === "running");
+      cleanupRetained.disabled = pruning || plan.dockerResume;
+      resumeCleanupApps.hidden = !plan.dockerResume || pruning;
+      copyForm.hidden = !repairState;
       copyDeployment.replaceChildren();
-      for (const id of plan.runtimeHold?.retained || []) {
+      for (const id of repairState?.retained || []) {
         const option = document.createElement("option");
         option.value = option.textContent = id;
         copyDeployment.append(option);
@@ -275,7 +286,13 @@ function authorizeMaintenance(description) {
         runtimeRepair.textContent = "固件与容器分别恢复。容器服务已暂停，保留部署 " + plan.runtimeHold.retained.join("、") +
           (plan.runtimeHold.manual ? "。先人工核对应用数据、编排和挂载，再恢复运行。" : "。请确认原存储已经接回后恢复运行。");
       } else if (plan.runtimeCleanup) {
-        runtimeRepair.textContent = "旧部署继续保留，核对所有应用数据后可清理。";
+        if (plan.runtimeCleanup.reason === "mount") {
+          runtimeRepair.textContent = "旧部署曾被挂载而保留。解除相关挂载后，在 Docker 运行时核对容器和卷，再重试清理。";
+        } else {
+          runtimeRepair.textContent = plan.runtimeCleanup.recovered
+            ? "容器恢复已核对。旧部署继续保留，检查所有应用数据后可清理。"
+            : "容器恢复尚未核对完成，旧部署继续保留。可重试恢复。若原容器已重建，请核对数据后确认。";
+        }
       }
       const jobs = byId("ota-repair-jobs");
       jobs.replaceChildren();

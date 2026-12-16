@@ -23,6 +23,7 @@ const otaRuntimeRepairURL = otaDockerPlanURL + "/operate"
 type otaRuntimeRepairRequest struct {
 	Action     string `json:"action"`
 	Deployment string `json:"deployment"`
+	Revision   string `json:"revision"`
 	Source     string `json:"source"`
 	Project    string `json:"project"`
 }
@@ -37,12 +38,11 @@ func (m *maintenance) operateOTARuntimeRepair(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if req.Action == "cleanup" {
-		out, err := exec.CommandContext(context.WithoutCancel(r.Context()), otaTool, "prune-runtime-repair", "-deployment", req.Deployment).CombinedOutput()
-		if err != nil {
-			maintenanceError(w, fmt.Errorf("旧部署清理失败：%s", scrubLog(strings.TrimSpace(string(out)))))
+		if err := m.queueOTARuntimeCleanup(req.Deployment, req.Revision); err != nil {
+			maintenanceError(w, err)
 			return
 		}
-		maintenanceJSON(w, result{State: "complete"})
+		maintenanceJSON(w, result{State: "queued"})
 		return
 	}
 	unlock, err := m.lockData()
@@ -70,8 +70,8 @@ func (m *maintenance) operateOTARuntimeRepair(w http.ResponseWriter, r *http.Req
 	switch req.Action {
 	case "repair-config":
 		err = m.repairLiveDockerDefaults(ctx)
-	case "resume-runtime":
-		err = resumeOTARepairRuntime(ctx, req.Deployment)
+	case "resume-runtime", "resume-recreated":
+		err = resumeOTARepairRuntime(ctx, req.Deployment, req.Action == "resume-recreated")
 	case "cleanup-copy":
 		var job maintenanceJob
 		if opaqueID.MatchString(req.Project) {
@@ -87,6 +87,12 @@ func (m *maintenance) operateOTARuntimeRepair(w http.ResponseWriter, r *http.Req
 		}
 	case "register-ssd-apps":
 		err = registerOTAAppsSSD(ctx)
+	case "resume-cleanup-apps":
+		var pending bool
+		pending, err = queueCleanupDockerRecovery(m.dir)
+		if err == nil && !pending {
+			err = errors.New("没有待恢复的旧部署清理任务，请刷新")
+		}
 	default:
 		err = errors.New("未知的修复动作")
 	}
@@ -97,6 +103,67 @@ func (m *maintenance) operateOTARuntimeRepair(w http.ResponseWriter, r *http.Req
 	}
 	m.logs.add("managed", "info", "ota-runtime-repair", req.Action+" 已完成")
 	maintenanceJSON(w, result{State: "complete"})
+}
+
+func (m *maintenance) queueOTARuntimeCleanup(deployment, revision string) error {
+	unlock, err := m.lockData()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if unlock != nil {
+			unlock()
+		}
+	}()
+	if pendingOTAOrRestore(m.dir) {
+		return errMaintenanceBusy
+	}
+	state, err := otarecovery.ReadRuntimeHold("/", otarecovery.RuntimeCleanupPath)
+	if err != nil || !state.Recovered || strconv.FormatUint(state.Deployment, 10) != deployment ||
+		state.CleanupRevision() != revision {
+		return errors.New("旧部署清理计划已变化，请刷新后重试")
+	}
+	jobs, err := m.jobs()
+	if err != nil {
+		return err
+	}
+	for _, job := range jobs {
+		if job.Kind == "ota-repair-prune" && job.State == "running" {
+			return errMaintenanceBusy
+		}
+	}
+	id, err := randomID()
+	if err != nil {
+		return err
+	}
+	job := maintenanceJob{ID: id, Kind: "ota-repair-prune", State: "running", Detail: "正在核对并清理旧部署。"}
+	if err := m.save(job); err != nil {
+		return err
+	}
+	// The child validates the plan and takes the device-wide maintenance lock.
+	// Release our copy before starting it.
+	unlock()
+	unlock = nil
+	go func() {
+		out, err := exec.Command(otaTool, "prune-runtime-repair", "-deployment", deployment, "-revision", revision).CombinedOutput()
+		if err != nil {
+			detail := strings.TrimSpace(string(out))
+			if detail == "" {
+				detail = err.Error()
+			}
+			// Also covers a worker killed before its deferred start request.
+			if _, resumeErr := queueCleanupDockerRecovery(m.dir); resumeErr != nil {
+				detail += "。Docker 恢复待重试：" + resumeErr.Error()
+			}
+			job.State, job.Detail = "failed", "旧部署清理未完整收尾："+scrubLog(detail)
+		} else {
+			job.State, job.Detail = "complete", "旧部署已清理，Docker 应用恢复已排队。"
+		}
+		if err := m.save(job); err != nil {
+			m.logs.add("managed", "warning", job.ID, "无法保存旧部署清理结果："+scrubLog(err.Error()))
+		}
+	}()
+	return nil
 }
 
 const otaDockerValidationName = "ota-docker-validate.json"
@@ -193,7 +260,7 @@ func checkOTARuntimeStorage(ctx context.Context) error {
 	return ssdRuntimeAllowed()
 }
 
-func resumeOTARepairRuntime(ctx context.Context, value string) error {
+func resumeOTARepairRuntime(ctx context.Context, value string, recreated bool) error {
 	id, err := strconv.ParseUint(value, 10, 64)
 	if err != nil || id == 0 || strconv.FormatUint(id, 10) != value {
 		return errors.New("部署编号无效")
@@ -205,6 +272,12 @@ func resumeOTARepairRuntime(ctx context.Context, value string) error {
 	}
 	if err != nil || state.Deployment != id {
 		return errors.New("恢复计划已变化，请刷新")
+	}
+	if alreadyReleased && state.Recovered {
+		return nil
+	}
+	if recreated && !alreadyReleased {
+		return errors.New("请先执行容器恢复，核对原有容器后再确认重建")
 	}
 	if err := checkOTARuntimeStorage(ctx); err != nil {
 		return err
@@ -235,26 +308,62 @@ func resumeOTARepairRuntime(ctx context.Context, value string) error {
 	if err := exec.CommandContext(ctx, "/usr/bin/systemctl", "start", "containerd.service", "docker.socket", "docker.service").Run(); err != nil {
 		return errors.New("启动容器服务失败，旧部署仍保留，可以重试")
 	}
+	if err := verifyOTARuntime(ctx); err != nil {
+		return fmt.Errorf("容器运行时尚未通过核对，旧部署继续保留：%w", err)
+	}
+	if resetPending(panelRootMarker) {
+		_ = exec.CommandContext(ctx, "/usr/bin/systemctl", "--no-block", "start", "htool-ota-panel.service").Run()
+	}
 	if len(state.Running) > 0 {
 		active, err := docker(ctx, "ps", "-aq", "--no-trunc")
 		if err != nil {
 			return errors.New("容器服务已请求恢复，无法核对先前容器")
 		}
 		available := strings.Fields(string(active))
+		missing := false
 		for _, id := range state.Running {
-			if slices.Contains(available, id) {
-				if _, err := docker(ctx, "start", id); err != nil {
-					return errors.New("部分容器未能恢复，可在核对应用后重试")
-				}
+			if !slices.Contains(available, id) {
+				missing = true
+				continue
+			}
+			if _, err := docker(ctx, "start", id); err != nil {
+				return fmt.Errorf("容器 %.12s 未能恢复：%w", id, err)
 			}
 		}
+		if missing && !recreated {
+			return errors.New("部分原容器 ID 已不存在。若已在容器管理工具中重建并核对数据，可刷新计划后确认重建")
+		}
+	}
+	state.Recovered = true
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	if err := atomicWrite(otarecovery.RuntimeCleanupPath, raw); err != nil {
+		return err
 	}
 	_ = exec.CommandContext(ctx, "/usr/bin/systemctl", "--no-block", "start", "htool-ssd-resume.service").Run()
-
-	if resetPending(panelRootMarker) {
-		_ = exec.CommandContext(ctx, "/usr/bin/systemctl", "--no-block", "start", "htool-ota-panel.service").Run()
-	}
 	return nil
+}
+
+func verifyOTARuntime(ctx context.Context) error {
+	return verifyOTARuntimeReferences(ctx, nil)
+}
+
+func verifyOTARuntimeReferences(ctx context.Context, record func(string) error) error {
+	// Check the daemon before using the Docker CLI. A stopped daemon may
+	// still have saved container references, and its socket can restart it.
+	if err := verifyLiveDockerConfigSource(ctx); err != nil {
+		return err
+	}
+	if err := checkOTARuntimeStorage(ctx); err != nil {
+		return err
+	}
+	root, err := docker(ctx, "info", "--format", "{{.DockerRootDir}}")
+	if err != nil || strings.TrimSpace(string(root)) != managedDockerRoot || containerdRoot(ctx) != "/userdata/containerd" {
+		return errors.New("Docker 或 containerd 未使用预期的受管数据目录")
+	}
+	return checkDockerOTAReferences(ctx, record)
 }
 
 func verifyLiveDockerConfigSource(ctx context.Context) error {

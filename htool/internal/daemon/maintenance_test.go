@@ -178,3 +178,22 @@ func TestLogExportReportsLimitInArchive(t *testing.T) {
 		t.Fatalf("limit was not written to archive: %v, %v", report.Issues, err)
 	}
 }
+
+func TestReadCleanupRecoveryWithoutRunningContainers(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "paused-runtime.json")
+	if err := os.WriteFile(path, []byte(`{"RestartDocker":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	state, err := readPausedRuntime(dir)
+	if err != nil || !state.RestartDocker || len(state.Containers) != 0 {
+		t.Fatalf("lost Docker restart obligation: %+v, %v", state, err)
+	}
+	if err := os.WriteFile(path, []byte(`{"Containers":["legacy-id"]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	state, err = readPausedRuntime(dir)
+	if err != nil || state.RestartDocker || len(state.Containers) != 1 || state.Containers[0] != "legacy-id" {
+		t.Fatalf("changed existing maintenance recovery behavior: %+v, %v", state, err)
+	}
+}

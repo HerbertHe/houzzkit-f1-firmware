@@ -1,7 +1,6 @@
 [Unit]
-Description=Resume Houzzkit applications after a Docker storage migration
+Description=Resume Houzzkit applications after maintenance
 After=docker.service
-ConditionPathExists=/userdata/.houzzkit-identity/ssd-runtime.json
 
 [Service]
 Type=oneshot

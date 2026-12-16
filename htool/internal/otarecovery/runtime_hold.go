@@ -1,9 +1,11 @@
 package otarecovery
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -16,6 +18,13 @@ const runtimeHoldMaxBytes = 24 << 10
 
 const RuntimeHoldPath = "/etc/htool/ota-runtime-hold.json"
 const RuntimeCleanupPath = "/etc/htool/ota-runtime-cleanup.json"
+const RuntimeReasonMount = "mount"
+
+type DockerReferences struct {
+	Digest     string
+	Containers []string `json:",omitempty"`
+	Paths      map[string]string
+}
 
 type RuntimeHold struct {
 	Deployment uint64   `json:"deployment"`
@@ -24,6 +33,7 @@ type RuntimeHold struct {
 	DataSource uint64   `json:"data_source,omitempty"`
 	Running    []string `json:"running,omitempty"`
 	Manual     bool     `json:"manual,omitempty"`
+	Recovered  bool     `json:"recovered,omitempty"`
 }
 
 func ReadRuntimeHold(root, path string) (RuntimeHold, error) {
@@ -63,6 +73,9 @@ func (s RuntimeHold) Validate() error {
 	if s.Reason == "docker-root" && !s.Protects(s.DataSource) || s.Reason != "docker-root" && s.DataSource != 0 {
 		return errors.New("invalid Docker recovery source deployment")
 	}
+	if s.Reason == RuntimeReasonMount && (!s.Recovered || len(s.Running) != 0) {
+		return errors.New("invalid mount-only cleanup record")
+	}
 	if len(s.Running) > RuntimeContainerLimit {
 		return errors.New("too many containers in runtime recovery")
 	}
@@ -80,10 +93,48 @@ func (s RuntimeHold) Validate() error {
 
 func stringsInvalidReason(reason string) bool {
 	switch reason {
-	case "ssd", "config", "inventory", "docker-root":
+	case "ssd", "config", "inventory", "docker-root", RuntimeReasonMount:
 		return false
 	}
 	return true
 }
 
 func (s RuntimeHold) Protects(id uint64) bool { return slices.Contains(s.Retained, id) }
+
+// CleanupRevision binds the authorization to the exact list being deleted,
+// including additions made by OTA finalization under the same deployment ID.
+func (s RuntimeHold) CleanupRevision() string {
+	hash := sha256.New()
+	fmt.Fprintln(hash, s.Deployment)
+	for _, id := range s.Retained {
+		fmt.Fprintln(hash, id)
+	}
+	return hex.EncodeToString(hash.Sum(nil))
+}
+
+const PausedRuntimeName = "paused-runtime.json"
+
+type PausedRuntime struct {
+	Units, Containers []string
+	RestartDocker     bool `json:",omitempty"`
+}
+
+// RetainsDeployment checks both phases of runtime repair before automatic
+// cleanup. Recovery reads these records from the confirmed deployment on disk.
+func RetainsDeployment(root string, confirmed, obsolete uint64) (bool, error) {
+	retained := false
+	for _, path := range []string{RuntimeHoldPath, RuntimeCleanupPath} {
+		record, err := ReadRuntimeHold(root, path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if record.Deployment != confirmed {
+			return false, fmt.Errorf("OTA runtime record %s does not match confirmed deployment %d", path, confirmed)
+		}
+		retained = retained || record.Protects(obsolete)
+	}
+	return retained, nil
+}

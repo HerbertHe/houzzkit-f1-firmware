@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/otarecovery"
 	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/portable"
 )
 
@@ -499,7 +500,7 @@ func pauseApplications(ctx context.Context, stateDir string, sources []backupSou
 		if err != nil || !stopped {
 			return nil, fmt.Errorf("无法确认缺盘时容器服务已停写：%w", errors.Join(runtimeErr, err))
 		}
-		if resetPending(filepath.Join(stateDir, "paused-runtime.json")) {
+		if resetPending(filepath.Join(stateDir, otarecovery.PausedRuntimeName)) {
 			return nil, fmt.Errorf("上次维护的应用恢复清单仍在等待 SSD：%w", runtimeErr)
 		}
 	} else if err := resumeApplications(stateDir); err != nil {
@@ -565,7 +566,7 @@ func pauseApplications(ctx context.Context, stateDir string, sources []backupSou
 	if err != nil {
 		return nil, err
 	}
-	if err := atomicWrite(filepath.Join(stateDir, "paused-runtime.json"), data); err != nil {
+	if err := atomicWrite(filepath.Join(stateDir, otarecovery.PausedRuntimeName), data); err != nil {
 		return nil, err
 	}
 	resume := func() error { return resumeApplications(stateDir) }
@@ -582,24 +583,58 @@ func pauseApplications(ctx context.Context, stateDir string, sources []backupSou
 	return resume, nil
 }
 
-type pausedRuntime struct {
-	Units, Containers []string
+type pausedRuntime = otarecovery.PausedRuntime
+
+func readPausedRuntime(stateDir string) (pausedRuntime, error) {
+	var state pausedRuntime
+	raw, err := os.ReadFile(filepath.Join(stateDir, otarecovery.PausedRuntimeName))
+	if err != nil {
+		return state, err
+	}
+	err = json.Unmarshal(raw, &state)
+	return state, err
+}
+
+// queueCleanupDockerRecovery reuses the persistent resume record after a
+// worker or maintenance-service interruption. The normal unit consumes it
+// only after the daemon and its configured storage are available.
+func queueCleanupDockerRecovery(stateDir string) (bool, error) {
+	state, err := readPausedRuntime(stateDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil || !state.RestartDocker {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	if err := exec.CommandContext(ctx, otaTool, "runtime-allowed").Run(); err != nil {
+		return true, err
+	}
+	if resetPending(otarecovery.RuntimeHoldPath) {
+		return true, errors.New("容器服务仍在等待 OTA 受管恢复")
+	}
+	return true, exec.CommandContext(ctx, "/usr/bin/systemctl", "--no-block", "start",
+		"docker.socket", "docker.service", "htool-ssd-resume.service").Run()
 }
 
 func resumeApplications(stateDir string) error {
-	file := filepath.Join(stateDir, "paused-runtime.json")
-	data, err := os.ReadFile(file)
+	file := filepath.Join(stateDir, otarecovery.PausedRuntimeName)
+	state, err := readPausedRuntime(stateDir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	var state pausedRuntime
-	if err := json.Unmarshal(data, &state); err != nil {
-		return err
+	if state.RestartDocker {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if runningServiceProcess(ctx, "docker.service", "dockerd") == "" {
+			return errors.New("Docker 尚未启动，保留应用恢复记录")
+		}
 	}
-	remaining := pausedRuntime{}
+	remaining := pausedRuntime{RestartDocker: state.RestartDocker}
 	var result error
 	var knownContainers []string
 	if len(state.Containers) > 0 {

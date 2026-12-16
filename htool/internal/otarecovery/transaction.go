@@ -136,7 +136,7 @@ func RecoverDamagedBootControl(device BootControlDevice, task BootRecord, state 
 		switch state.Phase {
 		case Restoring:
 			var err error
-			repaired, err = repairBootControl(device, task)
+			repaired, err = repairBootControl(device, task, BootRestoring)
 			return err
 		case Restored:
 			next := repaired

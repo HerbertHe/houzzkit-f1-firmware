@@ -222,3 +222,61 @@ func TestCancelDamagedReady(t *testing.T) {
 		})
 	}
 }
+
+// tornControlWrite writes only the beginning of the repaired sector.
+type tornControlWrite struct{ *os.File }
+
+func (d tornControlWrite) WriteAt(p []byte, offset int64) (int, error) {
+	return d.File.WriteAt(p[:40], offset)
+}
+
+func TestDirectoryRollbackRetriesAfterTornRepair(t *testing.T) {
+	task := BootRecord{Generation: 4, Phase: BootReady, ConfirmedSequence: 10,
+		TrialSequence: 11, ManifestSHA256: [32]byte{1}}
+	for name, phase := range map[string]BootPhase{
+		"writing": BootWriting, "trial used": BootTrialUsed,
+		"restoring": BootRestoring, "restored": BootRestored,
+	} {
+		t.Run(name, func(t *testing.T) {
+			survivor := task
+			survivor.Phase, survivor.Generation = phase, 9
+			sector, err := survivor.encode()
+			if err != nil {
+				t.Fatal(err)
+			}
+			image := make([]byte, SecondControlOffset+ControlSectorSize)
+			copy(image[SecondControlOffset:], sector[:])
+			path := filepath.Join(t.TempDir(), "control.img")
+			if err := os.WriteFile(path, image, 0600); err != nil {
+				t.Fatal(err)
+			}
+			device, err := os.OpenFile(path, os.O_RDWR, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer device.Close()
+
+			if err := RepairDirectorySelection(tornControlWrite{device}, task); err == nil {
+				t.Fatal("acknowledged a torn repair")
+			}
+			got, offset, err := survivingBootControl(device)
+			if err != nil || got != survivor || offset != 0 {
+				t.Fatalf("surviving record after interruption = %+v, damaged offset = %d: %v", got, offset, err)
+			}
+			if err := RepairDirectorySelection(device, task); err != nil {
+				t.Fatal(err)
+			}
+			want := survivor
+			want.Phase = BootRestored
+			want.Generation++
+			got, err = ReadBootControl(device)
+			if err != nil || got != want {
+				t.Fatalf("retry selected %+v, want %+v: %v", got, want, err)
+			}
+			var after [ControlSectorSize]byte
+			if _, err := device.ReadAt(after[:], SecondControlOffset); err != nil || after != sector {
+				t.Fatalf("retry changed the surviving sector: %v", err)
+			}
+		})
+	}
+}

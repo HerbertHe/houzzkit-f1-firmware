@@ -202,9 +202,9 @@ func CancelDamagedReady(device BootControlDevice, task BootRecord, state State) 
 	return writeBootControlSector(device, damaged, confirmed)
 }
 
-// repairBootControl is called after both complete backups have been verified.
-// Only the damaged copy is replaced, and the new state permits Recovery alone.
-func repairBootControl(device BootControlDevice, task BootRecord) (BootRecord, error) {
+// repairBootControl replaces the damaged copy after its caller verifies the
+// rollback data. Fixed-partition recovery still needs to restore its backups.
+func repairBootControl(device BootControlDevice, task BootRecord, phase BootPhase) (BootRecord, error) {
 	survivor, damaged, err := survivingBootControl(device)
 	if err != nil {
 		return BootRecord{}, err
@@ -215,7 +215,7 @@ func repairBootControl(device BootControlDevice, task BootRecord) (BootRecord, e
 	}
 	next := survivor
 	next.Generation++
-	next.Phase = BootRestoring
+	next.Phase = phase
 	return next, writeBootControlSector(device, damaged, next)
 }
 
@@ -258,12 +258,8 @@ func RepairDirectorySelection(device BootControlDevice, task BootRecord) error {
 	if err := CancelDamagedReady(device, task, State{Phase: Ready}); err == nil {
 		return nil
 	}
-	restoring, err := repairBootControl(device, task)
-	if err != nil {
-		return err
-	}
-	restored := restoring
-	restored.Generation++
-	restored.Phase = BootRestored
-	return CommitBootControl(device, restoring, restored)
+	// Directory rollback reselects an intact deployment. Writing Restored
+	// directly leaves the surviving sector untouched throughout repair.
+	_, err := repairBootControl(device, task, BootRestored)
+	return err
 }

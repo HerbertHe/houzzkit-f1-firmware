@@ -353,10 +353,14 @@ func run(args []string) error {
 	case "prune-runtime-repair":
 		flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 		id := flags.Uint64("deployment", 0, "confirmed deployment")
+		revision := flags.String("revision", "", "approved retained deployment list")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
-		return pruneRuntimeRepair(*id)
+		if flags.NArg() != 0 || *id == 0 || len(*revision) != 64 {
+			return errors.New("prune-runtime-repair requires a deployment and cleanup revision")
+		}
+		return pruneRuntimeRepair(*id, *revision)
 	case "discard-device", "prune-device":
 		if len(args) != 1 {
 			return fmt.Errorf("%s takes no options", args[0])

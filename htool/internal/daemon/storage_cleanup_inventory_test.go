@@ -1,6 +1,11 @@
 package daemon
 
-import "testing"
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestCleanupInventoryTotalsExcludeProtectedAndUnknown(t *testing.T) {
 	bytes := uint64(1024)
@@ -68,5 +73,53 @@ func TestRestoreDockerReferencesProtectsStoppedContainerSources(t *testing.T) {
 	other := old + "-other"
 	if err := checkRestoreDockerReferences(copies, map[string]string{other: other}); err != nil {
 		t.Fatalf("unrelated path with matching prefix rejected: %v", err)
+	}
+}
+
+func TestRestoreCleanupProtectsDormantComposeReferences(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	projects := filepath.Join(root, "compose")
+	old := filepath.Join(root, ".htool-old-0123456789abcdef0123456789abcdef-srv")
+	linked := filepath.Join(root, "linked-project")
+	for _, path := range []string{projects, old, linked} {
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(projects, "compose.yaml")
+	write := func(path, text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func() error {
+		return checkRestoreComposeReferences(context.Background(), []restoreCopy{{Path: old}}, func(scan *otaComposeScan) {
+			scan.scanProjectTree(projects, 1)
+		})
+	}
+	write(file, "services:\n  app:\n    volumes:\n      - "+old+":/data\n")
+	if err := check(); err == nil {
+		t.Fatal("a project at the root with no containers did not protect its bind source")
+	}
+	write(file, "services:\n  app:\n    volumes:\n      - ./unrelated:/data\n")
+	if err := os.Symlink(linked, filepath.Join(projects, "linked-project")); err != nil {
+		t.Fatal(err)
+	}
+	linkedFile := filepath.Join(linked, "compose.yaml")
+	write(linkedFile, "services:\n  app:\n    volumes:\n      - "+old+"/db:/data\n")
+	if err := check(); err == nil {
+		t.Fatal("a discovered symlinked project did not protect its old data")
+	}
+	write(linkedFile, "services:\n  app:\n    volumes:\n      - ${DATA_PATH}:/data\n")
+	if err := check(); err == nil {
+		t.Fatal("an unresolved bind source allowed cleanup")
+	}
+	write(linkedFile, "services:\n  app:\n    volumes:\n      - ./new-data:/data\n")
+	if err := check(); err != nil {
+		t.Fatalf("unrelated projects blocked cleanup: %v", err)
 	}
 }

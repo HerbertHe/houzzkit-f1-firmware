@@ -20,13 +20,14 @@ const cleanupInventoryURL = "/api/v1/storage/cleanup-inventory"
 const cleanupInventoryLimit = 60
 
 type cleanupItem struct {
-	Kind   string  `json:"kind"`
-	ID     string  `json:"id,omitempty"`
-	Title  string  `json:"title"`
-	State  string  `json:"state"`
-	Detail string  `json:"detail"`
-	Device string  `json:"device,omitempty"`
-	Bytes  *uint64 `json:"bytes,omitempty"`
+	Kind    string     `json:"kind"`
+	ID      string     `json:"id,omitempty"`
+	Updated *time.Time `json:"updated,omitempty"`
+	Title   string     `json:"title"`
+	State   string     `json:"state"`
+	Detail  string     `json:"detail"`
+	Device  string     `json:"device,omitempty"`
+	Bytes   *uint64    `json:"bytes,omitempty"`
 }
 
 type cleanupInventory struct {
@@ -99,14 +100,26 @@ func (m *maintenance) serveCleanupInventory(w http.ResponseWriter, r *http.Reque
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 18*time.Second)
 	defer cancel()
-	plan := cleanupInventory{Items: []cleanupItem{}, Totals: map[string]uint64{"emmc": 0, "ssd": 0}, Notices: []string{}}
+	plan := cleanupInventory{Items: []cleanupItem{}, Totals: map[string]uint64{}, Notices: []string{}}
 	mounts, err := readResetMounts(ctx, "--task", "1")
 	if err != nil {
+		mounts = nil
 		plan.Notices = append(plan.Notices, "暂时无法确认存储位置，部分占用未知。")
+	} else if emmcDevice(coveringMount("/", mounts)) != "" {
+		plan.Totals["emmc"] = 0
 	}
-	ssd, _ := activeSSDMounts(mounts)
-	if apps, err := otaAppsSSDMount(ctx, mounts); err == nil && apps.Target != "" {
-		ssd = append(ssd, apps)
+	ssd, ssdErr := activeSSDMounts(mounts)
+	apps, appsErr := otaAppsSSDMount(ctx, mounts)
+	if ssdErr != nil || appsErr != nil {
+		plan.Notices = append(plan.Notices, "暂时无法核对已登记的 SSD，SSD 占用待确认。")
+		ssd = nil
+	} else {
+		if apps.Target != "" {
+			ssd = append(ssd, apps)
+		}
+		if len(ssd) != 0 {
+			plan.Totals["ssd"] = 0
+		}
 	}
 	device := func(path string) string { return cleanupDevice(path, mounts, ssd) }
 	busy := pendingOTAOrRestore(m.dir) || resetPending(filepath.Join(m.dir, resetFile))
@@ -137,7 +150,7 @@ func (m *maintenance) serveCleanupInventory(w http.ResponseWriter, r *http.Reque
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			item := cleanupItem{Kind: "upload", ID: job.ID, Title: "上传的备份归档", State: "ready",
+			item := cleanupItem{Kind: "upload", ID: job.ID, Updated: &job.Updated, Title: "上传的备份归档", State: "ready",
 				Detail: "仅删除设备暂存的归档。", Device: device(path), Bytes: allocatedCleanupFile(path)}
 			if busy || err != nil || !info.Mode().IsRegular() {
 				item.State = "protected"

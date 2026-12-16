@@ -704,8 +704,16 @@ function authorizeMaintenance(description) {
       }, 5000);
     });
 
-    async function discardUpload(id) {
-      const secret = await authorizeMaintenance("删除设备上的暂存归档。电脑上的备份会保留。");
+    function archiveTimestamp(updated) {
+      if (!updated) return "";
+      const time = new Date(updated);
+      return Number.isNaN(time.getTime()) ? "" : time.toLocaleString();
+    }
+
+    async function discardUpload(id, updated) {
+      const time = archiveTimestamp(updated);
+      const secret = await authorizeMaintenance("删除设备上的暂存归档 " + id +
+        (time ? "（" + time + "）" : "") + "。电脑上的备份会保留。");
       if (!secret) return false;
       await request("/api/v1/storage/discard?id=" + encodeURIComponent(id),
         {method:"POST", headers:{"X-Htool-Password": encodeURIComponent(secret)}});
@@ -751,7 +759,7 @@ function authorizeMaintenance(description) {
       appendStorageCapacityRow(totals, "eMMC", plan.totals.emmc);
       appendStorageCapacityRow(totals, "SSD", plan.totals.ssd);
       byId("storage-cleanup-notices").textContent = plan.notices.join(" ") ||
-        "待核对项、保留数据和大小未知的项目不计入估算。";
+        "待核对项、保留数据和大小未知的项目不计入估算。未能核对的存储显示为 —。";
       byId("storage-cleanup-summary").hidden = false;
       cleanupList.replaceChildren();
       cleanupStatus.textContent = plan.items.length ? "已读取 " + plan.items.length + " 项。" : "当前没有已登记的可清理项或保留副本。";
@@ -765,6 +773,12 @@ function authorizeMaintenance(description) {
         detail.textContent = [cleanupLabels[item.state], location, item.bytes === undefined ? "占用待核对" :
           formatByteSize(item.bytes), item.detail].filter(Boolean).join(" · ");
         row.append(heading, detail);
+        if (item.kind === "upload" && item.id) {
+          const metadata = document.createElement("p");
+          metadata.className = "note";
+          metadata.textContent = [archiveTimestamp(item.updated), "归档编号 " + item.id].filter(Boolean).join(" · ");
+          row.append(metadata);
+        }
         if (cleanupDestinations[item.kind]) {
           const [href, label] = cleanupDestinations[item.kind];
           const link = document.createElement("a");
@@ -783,7 +797,7 @@ function authorizeMaintenance(description) {
             cleanupRefresh.disabled = true;
             action.disabled = true;
             try {
-              if (await cleanupActions[item.kind](item.id)) {
+              if (await cleanupActions[item.kind](item.id, item.updated)) {
                 await refreshCleanup();
                 await refreshTasks();
                 loadUsage();
@@ -865,7 +879,7 @@ function authorizeMaintenance(description) {
           remove.textContent = "删除暂存归档";
           remove.addEventListener("click", async () => {
             try {
-              if (await discardUpload(task.id)) await refreshTasks();
+              if (await discardUpload(task.id, task.updated)) await refreshTasks();
             } catch (error) { status.textContent = error.message; }
           });
           row.append(" ", button, " ", remove);

@@ -120,6 +120,34 @@ func checkRestoreDockerReferences(copies []restoreCopy, paths map[string]string)
 	return nil
 }
 
+// Check dormant projects independently of Docker, so this works both
+// during preview and again after the daemon has stopped.
+func checkRestoreComposeReferences(ctx context.Context, copies []restoreCopy, scan func(*otaComposeScan)) error {
+	if len(copies) == 0 {
+		return nil
+	}
+	var blocker error
+	projectScan := newOTAComposeScan(ctx, func(name, path string, _, bind bool) bool {
+		resolved, _ := filepath.EvalSymlinks(path)
+		for _, copy := range copies {
+			if mountedUnder(path, copy.Path) || resolved != "" && (mountedUnder(resolved, copy.Path) ||
+				bind && mountedUnder(copy.Path, resolved)) {
+				if blocker == nil {
+					blocker = fmt.Errorf("%s 仍引用旧副本 %s", name, copy.Path)
+				}
+				return false
+			}
+		}
+		return true
+	}, func(item otaDockerData) {
+		if item.State == "review" && blocker == nil {
+			blocker = fmt.Errorf("无法核对 %s 的项目引用：%s", item.Name, item.Detail)
+		}
+	})
+	scan(projectScan)
+	return errors.Join(blocker, ctx.Err())
+}
+
 func restoreCleanupDockerSnapshot(ctx context.Context, copies []restoreCopy) (otarecovery.DockerReferences, error) {
 	if len(copies) == 0 {
 		return otarecovery.DockerReferences{}, nil
@@ -182,6 +210,10 @@ func (m *maintenance) cleanupRestoreCopies(w http.ResponseWriter, r *http.Reques
 		}
 		snapshotCtx = run
 	}
+	if err := checkRestoreComposeReferences(snapshotCtx, copies, (*otaComposeScan).scanDefaultProjects); err != nil {
+		maintenanceError(w, err)
+		return
+	}
 	snapshot, err := restoreCleanupDockerSnapshot(snapshotCtx, copies)
 	if err != nil {
 		maintenanceError(w, err)
@@ -213,6 +245,9 @@ func (m *maintenance) cleanupRestoreCopies(w http.ResponseWriter, r *http.Reques
 
 	removed := 0
 	remove := func() error {
+		if err := checkRestoreComposeReferences(run, copies, (*otaComposeScan).scanDefaultProjects); err != nil {
+			return err
+		}
 		for _, copy := range copies {
 			check, cancel := context.WithTimeout(run, 5*time.Second)
 			mounts, mountErr := readResetMounts(check)

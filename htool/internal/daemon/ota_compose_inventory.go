@@ -54,16 +54,16 @@ func (s *otaComposeScan) scanProjectTree(root string, depth int) {
 		return
 	}
 	s.dirs++
-	if depth == 0 {
-		for _, candidate := range otaComposeNames {
-			file := filepath.Join(root, candidate)
-			if composeFileExists(file) {
-				s.scan("Compose 项目 "+filepath.Base(root), file, root)
-			}
-		}
+	if !composeFileExists(root) || !s.check("受管 Compose 根目录", root, false, false) {
 		return
 	}
-	if !composeFileExists(root) || !s.check("受管 Compose 根目录", root, false, false) {
+	for _, candidate := range otaComposeNames {
+		file := filepath.Join(root, candidate)
+		if composeFileExists(file) {
+			s.scan("Compose 项目 "+filepath.Base(root), file, root)
+		}
+	}
+	if depth == 0 {
 		return
 	}
 	dir, err := os.OpenFile(root, os.O_RDONLY|syscall.O_NONBLOCK, 0)
@@ -85,10 +85,21 @@ func (s *otaComposeScan) scanProjectTree(root string, depth int) {
 		if s.ctx.Err() != nil {
 			return
 		}
-		if !child.IsDir() {
+		if resetCopyPattern.MatchString(child.Name()) {
 			continue
 		}
-		s.scanProjectTree(filepath.Join(root, child.Name()), depth-1)
+		path := filepath.Join(root, child.Name())
+		if child.Type()&os.ModeSymlink != 0 {
+			info, err := os.Stat(path)
+			if err != nil && !os.IsNotExist(err) {
+				s.review("受管 Compose 项目", path, "无法核对项目目录链接")
+			}
+			if err == nil && info.IsDir() {
+				s.scanProjectTree(path, depth-1)
+			}
+		} else if child.IsDir() {
+			s.scanProjectTree(path, depth-1)
+		}
 	}
 }
 

@@ -36,6 +36,18 @@
 
 [检查脚本](https://github.com/HerbertHe/houzzkit-f1-firmware/blob/main/.github/scripts/check-firmware-contracts.py)校验项目索引和技能的本地链接、GPT 文件与实际 BSP 解析结果，以及列入发布的 OTA/Recovery 文件名、顺序和大小。脚本读取构建产物的清单和文件元数据。字节摘要及故障回滚由设备端、配套测试和实机验收覆盖。
 
-随代码更新变动的入口、下游影响或验证方式。技能只保留专题核对细节，索引只保留用于定位和验证的入口。
+## 增量审计基准
+
+先确认基准是当前 `HEAD` 的祖先，分别查看基准到 `HEAD` 的提交差异与当前工作区差异，补查新增文件。按表中的调用链打开相关片段。共享边界变化时，从命中的条目继续追到调用方、产物和恢复入口。找不到有效基准时，按本次功能从入口重建检查范围。
+
+| 范围 | 基准与已覆盖链路 | 复审时何时扩大范围 |
+|---|---|---|
+| OTA 数据盘点与修复计划 | `d953cc183520afb0307e2b8361d1eb21c6ea3da9`。已核对 `ota_docker_plan.go`、`ota_docker_mounts.go`、`ota_compose_inventory.go`，覆盖实际 Docker 配置来源、容器与卷、已发现的 Compose 项目以及待收尾任务。 | 盘点来源、项目发现规则、挂载身份或任务状态变化时，补查工作台消费方、受管修复和清理判断。 |
+| Docker 候选配置与本机补齐 | 同一基准。已核对 `ota_docker.go`、`ota_runtime_repair.go`、`ota_directory_identity.go` 和 `health_linux.go` 的配置回放与校验，覆盖逐项继承日志默认值和保留用户改动。 | 配置键、基线、检查点格式或启动参数变化时，补查候选合并、两种固件的默认配置、试启动校验和运行时暂缓恢复。 |
+| 数据与旧部署清理 | 同一基准。已核对 `storage_cleanup_inventory.go`、`restore_cleanup.go`、`ota_docker_references.go`、`ota_runtime_cleanup_linux.go` 和 `health_linux.go` 的收尾逻辑，覆盖 Docker 停写前后检查、未部署 Compose 引用、旧部署保留和总览状态。 | 停写、挂载、引用快照、删除范围或恢复状态变化时，补查网页 Recovery、自动与手动清理、OTA 回滚和中断重试。 |
+
+该基准已通过 Go 测试、Linux ARM64 交叉编译、固件契约检查及 VitePress 文档构建和链接检查。Compose 文件盘点覆盖代码中已登记的项目根目录。F1 实机 OTA、断电和运行中容器恢复仍需设备验收。
+
+随代码更新受影响的索引条目。推进某条链路的基准时，记录已覆盖范围、验证结果和待验证项，继续保留其他链路的原基准。技能保留专题核对步骤。
 
 [HOUZZKitOS 原厂固件逆向报告](../reference/vendor-firmware.md)集中记录串口、Zigbee、板级比对、实时诊断和 SSD 事件处理证据。

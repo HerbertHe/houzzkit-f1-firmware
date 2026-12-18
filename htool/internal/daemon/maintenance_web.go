@@ -55,6 +55,7 @@ var maintenanceRoutes = map[string]maintenanceRoute{
 	"/api/v1/storage/upload":            {method: "POST", password: true, transfer: true},
 	"/api/v1/storage/plan":              {method: "GET", transfer: true},
 	"/api/v1/storage/restore":           {method: "POST", password: true},
+	retryRestoreURL:                     {method: "POST", password: true, transfer: true},
 	"/api/v1/storage/cleanup-preview":   {method: "GET"},
 	"/api/v1/storage/cleanup":           {method: "POST", password: true, transfer: true},
 	"/api/v1/storage/discard":           {method: "POST", password: true},

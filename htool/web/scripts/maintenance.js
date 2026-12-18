@@ -864,12 +864,33 @@ function authorizeMaintenance(description) {
     function renderTasks(tasks) {
       const list = byId("storage-tasks");
       list.replaceChildren();
-      const states = {ready:"可预览", queued:"等待", running:"正在执行", transferring:"正在传输", complete:"完成", "committed-warning":"数据已写入，服务待检查", "backup-warning":"归档已导出，服务待检查", discarded:"已清理", partial:"部分完成", failed:"失败", interrupted:"中断"};
+      const states = {ready:"可预览", queued:"等待", running:"正在执行", transferring:"正在传输", complete:"完成", "committed-warning":"数据已写入，服务待检查", "backup-warning":"归档已导出，服务待检查", discarded:"已清理", partial:"部分完成", failed:"失败", interrupted:"中断", "archive-review":"归档待核验", "recovery-pending":"待恢复"};
       const types = {"storage-format": "磁盘格式化", "ssd-setup": "SSD 管理", "ssd-migration": "Docker 数据迁移", backup:"备份", upload:"归档上传", restore:"还原"};
       for (const task of tasks) {
         const row = textEntry(list, (types[task.kind] || task.kind) + " · " + (states[task.state] || task.state) +
           " · " + task.id + (task.detail ? " · " + task.detail : ""));
-        if (task.kind === "upload" && task.state === "ready") {
+        if (task.kind === "restore" && task.state === "recovery-pending") {
+          const retry = document.createElement("button");
+          retry.type = "button";
+          retry.textContent = "重试还原收尾";
+          retry.addEventListener("click", async () => {
+            retry.disabled = true;
+            try {
+              const secret = await authorizeMaintenance("重试处理未完成的还原事务。");
+              if (!secret) return;
+              const response = await request("/api/v1/storage/restore/retry",
+                {method: "POST", headers: {"X-Htool-Password": encodeURIComponent(secret)}});
+              status.textContent = response.detail;
+              await refreshTasks();
+            } catch (error) {
+              status.textContent = error.message;
+            } finally {
+              retry.disabled = false;
+            }
+          });
+          row.append(" ", retry);
+        }
+        if (task.kind === "upload" && ["ready", "archive-review"].includes(task.state)) {
           const button = document.createElement("button");
           button.type = "button";
           button.textContent = "预览归档";

@@ -27,7 +27,7 @@ func recoverRestoreCLI() error {
 		return err
 	}
 	defer unlock()
-	return recoverRestoreTransaction(filepath.Join(m.dir, "restore-transaction.json"), false)
+	return recoverRestoreTransaction(m.restoreJournal(), nil)
 }
 
 func backupCLI(args []string) error {

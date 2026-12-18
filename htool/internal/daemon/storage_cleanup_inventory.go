@@ -122,11 +122,16 @@ func (m *maintenance) serveCleanupInventory(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	device := func(path string) string { return cleanupDevice(path, mounts, ssd) }
-	busy := pendingOTAOrRestore(m.dir) || resetPending(filepath.Join(m.dir, resetFile))
+	archiveBusy := resetPending("/userdata/.houzzkit-ota-control/task.json") || resetPending(filepath.Join(m.dir, resetFile))
 	if unlock, err := m.lock(); err == nil {
 		unlock()
 	} else {
-		busy = true
+		archiveBusy = true
+	}
+	restorePending := resetPending(m.restoreJournal())
+	busy := archiveBusy || restorePending
+	if restorePending {
+		plan.Notices = append(plan.Notices, errRestorePending.Error())
 	}
 	m.mu.Lock()
 	downloading := m.otaDownload != ""
@@ -144,7 +149,7 @@ func (m *maintenance) serveCleanupInventory(w http.ResponseWriter, r *http.Reque
 			break
 		}
 		switch {
-		case job.Kind == "upload" && job.State == "ready":
+		case isStagedUpload(job):
 			path := filepath.Join(m.dir, "uploads", job.ID+".tar.gz")
 			info, err := os.Lstat(path)
 			if errors.Is(err, os.ErrNotExist) {
@@ -152,7 +157,10 @@ func (m *maintenance) serveCleanupInventory(w http.ResponseWriter, r *http.Reque
 			}
 			item := cleanupItem{Kind: "upload", ID: job.ID, Updated: &job.Updated, Title: "上传的备份归档", State: "ready",
 				Detail: "仅删除设备暂存的归档。", Device: device(path), Bytes: allocatedCleanupFile(path)}
-			if busy || err != nil || !info.Mode().IsRegular() {
+			if job.State == uploadNeedsReview {
+				item.Detail = "已从磁盘重新登记。可在维护任务重新核验，或删除设备暂存的归档。"
+			}
+			if archiveBusy || err != nil || !info.Mode().IsRegular() {
 				item.State = "protected"
 				item.Detail = "归档状态无法确认，或仍有维护任务。"
 			}

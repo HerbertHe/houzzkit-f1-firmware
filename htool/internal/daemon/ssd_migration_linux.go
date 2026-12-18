@@ -859,6 +859,9 @@ func resumeSSDMigrationApplications() error {
 		time.Sleep(time.Second)
 	}
 	defer unlock()
+	if resetPending(filepath.Join(maintenanceDir, "restore-transaction.json")) {
+		return nil
+	}
 	state, err = readSSDMigration()
 	if err != nil || state.blocksRuntime() {
 		return err

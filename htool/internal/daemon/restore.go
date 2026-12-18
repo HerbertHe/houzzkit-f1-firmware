@@ -174,7 +174,7 @@ func findRestorePlan(ctx context.Context, report portable.Report) restorePlan {
 	return plan
 }
 
-func lookupVolume(ctx context.Context, name string) (dockerVolume, error) {
+func inspectRestoreVolume(ctx context.Context, name string) (dockerVolume, error) {
 	data, err := docker(ctx, "volume", "inspect", name)
 	if err != nil {
 		return dockerVolume{}, err
@@ -183,8 +183,18 @@ func lookupVolume(ctx context.Context, name string) (dockerVolume, error) {
 	if err := json.Unmarshal(data, &volumes); err != nil || len(volumes) != 1 {
 		return dockerVolume{}, errors.New("invalid Docker volume inspection")
 	}
-	v := volumes[0]
-	if v.Name != name || v.Driver != "local" || len(v.Options) != 0 || !realDirectory(v.Mountpoint) ||
+	if volumes[0].Name != name {
+		return dockerVolume{}, errors.New("unexpected Docker volume identity")
+	}
+	return volumes[0], nil
+}
+
+func lookupVolume(ctx context.Context, name string) (dockerVolume, error) {
+	v, err := inspectRestoreVolume(ctx, name)
+	if err != nil {
+		return dockerVolume{}, err
+	}
+	if v.Driver != "local" || len(v.Options) != 0 || !realDirectory(v.Mountpoint) ||
 		filepath.Base(v.Mountpoint) != "_data" {
 		return dockerVolume{}, errors.New("volume is not an ordinary local volume")
 	}
@@ -257,10 +267,11 @@ func readTransaction(path string) (restoreTransaction, error) {
 }
 
 func recoverTransaction(path string) error {
-	return recoverRestoreTransaction(path, true)
+	return recoverRestoreTransaction(path, rollbackRestoreResources)
 }
 
-func recoverRestoreTransaction(path string, runtimeReady bool) error {
+// A nil rollback defers Docker and account operations until normal services are available.
+func recoverRestoreTransaction(path string, rollback func(restoreTransaction) error) error {
 	tx, err := readTransaction(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -304,19 +315,28 @@ func recoverRestoreTransaction(path string, runtimeReady bool) error {
 			if err := os.RemoveAll(c.Stage); err != nil {
 				return err
 			}
+			if err := syncDirectory(filepath.Dir(c.Stage)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
 		}
 	}
 	if !tx.Committed && len(tx.Resources) > 0 {
-		if !runtimeReady {
+		if len(tx.Changes) != 0 {
+			// Persist the completed directory phase before trying Docker. A
+			// subsequent interruption only needs to retry resource cleanup.
 			tx.Changes = nil
-			return saveTransaction(path, tx)
+			if err := saveTransaction(path, tx); err != nil {
+				return err
+			}
 		}
-		if err := rollbackRestoreResources(tx); err != nil {
-			tx.Changes = nil
-			return errors.Join(err, saveTransaction(path, tx))
+		if rollback == nil {
+			return nil
+		}
+		if err := rollback(tx); err != nil {
+			return err
 		}
 	}
-	if tx.Committed && opaqueID.MatchString(tx.ID) {
+	if opaqueID.MatchString(tx.ID) {
 		jobPath := filepath.Join(filepath.Dir(path), "jobs", tx.ID+".json")
 		if data, err := os.ReadFile(jobPath); err == nil {
 			var job maintenanceJob
@@ -324,7 +344,10 @@ func recoverRestoreTransaction(path string, runtimeReady bool) error {
 				return err
 			}
 			if job.State == "running" || job.State == "queued" {
-				job.State, job.Detail = "committed-warning", "目录切换已经提交，请核对应用服务。"
+				job.State, job.Detail = "interrupted", "还原已中断，设备已撤销未完成的切换。"
+				if tx.Committed {
+					job.State, job.Detail = "committed-warning", "目录切换已经提交，请核对应用服务。"
+				}
 				job.Paths, job.Updated = tx.CommittedPaths, time.Now().UTC()
 				data, err := json.Marshal(job)
 				if err != nil {
@@ -382,6 +405,9 @@ func rollbackRestoreResources(tx restoreTransaction) error {
 			if !volumeName.MatchString(resource.Name) {
 				return errors.New("invalid restore volume journal")
 			}
+			if runningServiceProcess(ctx, "docker.service", "dockerd") == "" {
+				return errors.New("Docker 尚未运行，等待容器卷还原收尾")
+			}
 			present, err := volumeExists(ctx, resource.Name)
 			if err != nil {
 				return err
@@ -389,15 +415,24 @@ func rollbackRestoreResources(tx restoreTransaction) error {
 			if !present {
 				continue
 			}
-			v, err := lookupVolume(ctx, resource.Name)
+			v, err := inspectRestoreVolume(ctx, resource.Name)
 			if err != nil {
 				return err
 			}
 			if v.Labels["houzzkit.restore"] != tx.ID {
 				continue
 			}
-			if _, err := docker(ctx, "volume", "rm", "--", resource.Name); err != nil {
-				return fmt.Errorf("cannot clean up incomplete restore volume %s: %w", resource.Name, err)
+			if v.Driver != "local" || len(v.Options) != 0 || filepath.Base(v.Mountpoint) != "_data" ||
+				!realDirectory(filepath.Dir(v.Mountpoint)) {
+				return fmt.Errorf("还原卷 %s 的存储位置已变化，请检查 Docker 卷配置", resource.Name)
+			}
+			if _, err := os.Lstat(v.Mountpoint); !errors.Is(err, os.ErrNotExist) && !realDirectory(v.Mountpoint) {
+				return fmt.Errorf("还原卷 %s 的数据目录不再是普通目录", resource.Name)
+			}
+			// Rollback only removes a volume created by this transaction. It
+			// may be empty or lack its data directory after an interruption.
+			if out, err := dockerCommand(ctx, "volume", "rm", "--", resource.Name).CombinedOutput(); err != nil {
+				return fmt.Errorf("未能清理还原卷 %s，请检查卷是否仍被容器引用：%s", resource.Name, strings.TrimSpace(string(out)))
 			}
 		}
 	}

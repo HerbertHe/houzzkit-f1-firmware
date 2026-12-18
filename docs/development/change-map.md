@@ -46,6 +46,8 @@
 | Docker 候选配置与本机补齐 | 同一基准。已核对 `ota_docker.go`、`ota_runtime_repair.go`、`ota_directory_identity.go` 和 `health_linux.go` 的配置回放与校验，覆盖逐项继承日志默认值和保留用户改动。 | 配置键、基线、检查点格式或启动参数变化时，补查候选合并、两种固件的默认配置、试启动校验和运行时暂缓恢复。 |
 | 数据与旧部署清理 | 同一基准。已核对 `storage_cleanup_inventory.go`、`restore_cleanup.go`、`ota_docker_references.go`、`ota_runtime_cleanup_linux.go` 和 `health_linux.go` 的收尾逻辑，覆盖 Docker 停写前后检查、未部署 Compose 引用、旧部署保留和总览状态。 | 停写、挂载、引用快照、删除范围或恢复状态变化时，补查网页 Recovery、自动与手动清理、OTA 回滚和中断重试。 |
 
+维护事务专项从 `htool/internal/daemon/maintenance_recovery.go` 追到 `maintenance.go`、`maintenance_web.go` 和 `restore.go`，核对工作台任务、断电后重新登记、归档清理、Docker 恢复以及维护锁。界面看 `htool/web/scripts/maintenance.js`，清理清单看 `storage_cleanup_inventory.go`，启动恢复看 `htool-restore-recovery.service` 和 `htool-ssd-resume.service`。待收尾事务同时涉及 SSD 恢复和 OTA 安装的互斥。
+
 该基准已通过 Go 测试、Linux ARM64 交叉编译、固件契约检查及 VitePress 文档构建和链接检查。Compose 文件盘点覆盖代码中已登记的项目根目录。F1 实机 OTA、断电和运行中容器恢复仍需设备验收。
 
 随代码更新受影响的索引条目。推进某条链路的基准时，记录已覆盖范围、验证结果和待验证项，继续保留其他链路的原基准。技能保留专题核对步骤。

@@ -49,6 +49,7 @@ type maintenance struct {
 	otaOperationPhase  string
 	otaDownloadFailure otarecovery.Progress
 	ssdWorking         bool
+	restoreActive      bool
 }
 
 func newMaintenance(dir string) (*maintenance, error) {
@@ -119,7 +120,7 @@ func (m *maintenance) jobs() ([]maintenanceJob, error) {
 		if file.Type().IsRegular() && strings.HasSuffix(file.Name(), ".json") {
 			b, err := os.ReadFile(filepath.Join(m.dir, "jobs", file.Name()))
 			var job maintenanceJob
-			if err == nil && json.Unmarshal(b, &job) == nil && opaqueID.MatchString(job.ID) {
+			if err == nil && json.Unmarshal(b, &job) == nil && opaqueID.MatchString(job.ID) && file.Name() == job.ID+".json" {
 				jobs = append(jobs, job)
 			}
 		}
@@ -129,26 +130,29 @@ func (m *maintenance) jobs() ([]maintenanceJob, error) {
 }
 
 func (m *maintenance) recover() error {
+	if err := recoverTransaction(m.restoreJournal()); err != nil {
+		return err
+	}
+	return m.recoverJobs()
+}
+
+func (m *maintenance) recoverJobs() error {
 	if err := os.Remove(filepath.Join(m.dir, otaDockerValidationName)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
-	}
-	if err := recoverTransaction(filepath.Join(m.dir, "restore-transaction.json")); err != nil {
-		return err
-	}
-	files, err := filepath.Glob(filepath.Join(m.dir, "uploads", ".upload-*"))
-	if err != nil {
-		return err
-	}
-	for _, file := range files {
-		if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
 	}
 	jobs, err := m.jobs()
 	if err != nil {
 		return err
 	}
+	uploads, err := m.reconcileUploads(jobs)
+	if err != nil {
+		return err
+	}
+	tx, _ := readTransaction(m.restoreJournal())
 	for i, job := range jobs {
+		if uploads[job.ID] || job.Kind == "restore" && job.ID == tx.ID {
+			continue
+		}
 		if (job.Kind == "ota-repair-copy" || job.Kind == "ota-repair-docker") && (job.State == "cleanup-pending" || job.State == "running" || job.State == "publishing") {
 			if err := m.recoverOTACopy(job); err != nil {
 				return err
@@ -184,8 +188,20 @@ func (m *maintenance) recover() error {
 			}
 		default:
 			if i >= 50 && time.Since(job.Updated) > 24*time.Hour && !hasRestoreCopies(job) {
-				_ = os.Remove(filepath.Join(m.dir, "jobs", job.ID+".json"))
-				_ = os.Remove(filepath.Join(m.dir, "uploads", job.ID+".tar.gz"))
+				if job.Kind == "upload" {
+					archive := filepath.Join(m.dir, "uploads", job.ID+".tar.gz")
+					if err := os.Remove(archive); err != nil && !errors.Is(err, os.ErrNotExist) {
+						log.Printf("maintenance: prune upload %s: %v", job.ID, err)
+						continue
+					}
+					if err := syncDirectory(filepath.Dir(archive)); err != nil {
+						log.Printf("maintenance: sync pruned upload %s: %v", job.ID, err)
+						continue
+					}
+				}
+				if err := os.Remove(filepath.Join(m.dir, "jobs", job.ID+".json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+					log.Printf("maintenance: prune job %s: %v", job.ID, err)
+				}
 			}
 		}
 	}
@@ -327,13 +343,7 @@ func (m *maintenance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			maintenanceError(w, err)
 			return
 		}
-		visible := jobs[:min(len(jobs), 50):min(len(jobs), 50)]
-		for _, job := range jobs[len(visible):] {
-			if hasRestoreCopies(job) || job.Kind == "upload" && job.State == "ready" {
-				visible = append(visible, job)
-			}
-		}
-		maintenanceJSON(w, visible)
+		maintenanceJSON(w, m.visibleTasks(jobs))
 	case "/api/v1/storage/export":
 		profile := r.URL.Query().Get("profile")
 		if profile != "full" && profile != "config" {
@@ -369,6 +379,8 @@ func (m *maintenance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}{plan, key})
 	case "/api/v1/storage/restore":
 		m.startRestore(w, r, owner)
+	case retryRestoreURL:
+		m.retryRestore(w, r)
 	case "/api/v1/storage/cleanup-preview", "/api/v1/storage/cleanup":
 		m.cleanupRestoreCopies(w, r, owner)
 	case "/api/v1/storage/discard":
@@ -383,15 +395,10 @@ func (m *maintenance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer unlock()
-		if pendingOTAOrRestore(m.dir) {
-			maintenanceError(w, errMaintenanceBusy)
-			return
-		}
-		if err := os.Remove(filepath.Join(m.dir, "uploads", id+".tar.gz")); err != nil {
+		if err := m.discardUpload(id); err != nil {
 			maintenanceError(w, err)
 			return
 		}
-		_ = m.save(maintenanceJob{ID: id, Kind: "upload", State: "discarded"})
 		m.logs.add("audit", "info", id, "已删除设备暂存的上传归档")
 		maintenanceJSON(w, map[string]string{"state": "discarded"})
 
@@ -469,6 +476,10 @@ func (m *maintenance) download(w http.ResponseWriter, r *http.Request, kind, own
 			return
 		}
 		defer unlock()
+		if resetPending(m.restoreJournal()) {
+			maintenanceError(w, errRestorePending)
+			return
+		}
 		manifest, sources, err = backupInventory(r.Context(), g.profile)
 		if err != nil {
 			maintenanceError(w, err)
@@ -639,6 +650,11 @@ func (m *maintenance) startRestore(w http.ResponseWriter, r *http.Request, owner
 		maintenanceError(w, err)
 		return
 	}
+	if resetPending(m.restoreJournal()) {
+		unlock()
+		maintenanceError(w, errRestorePending)
+		return
+	}
 	grant, ok := m.useGrant(request.Confirmation, "restore", owner)
 	if !ok || grant.job != request.ID {
 		unlock()
@@ -657,8 +673,16 @@ func (m *maintenance) startRestore(w http.ResponseWriter, r *http.Request, owner
 		maintenanceError(w, err)
 		return
 	}
+	m.mu.Lock()
+	m.restoreActive = true
+	m.mu.Unlock()
 	go func(job maintenanceJob) {
 		defer unlock()
+		defer func() {
+			m.mu.Lock()
+			m.restoreActive = false
+			m.mu.Unlock()
+		}()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 		defer cancel()
 		job.State, job.Detail = "running", "正在核验归档与还原目标。"
@@ -714,25 +738,22 @@ func runMaintenance(listener net.Listener) error {
 	if err != nil {
 		return err
 	}
-	err = m.recover()
-	if err == nil {
-		if recoveryErr := recoverSSDMigration(); recoveryErr != nil {
-			log.Printf("maintenance: recover SSD migration: %v", recoveryErr)
+	// Recovery keeps the write lock, but the workbench can read tasks and logs
+	// even when Docker cannot finish rolling back a previously created volume.
+	go func() {
+		defer unlock()
+		restoreErr := recoverTransaction(m.restoreJournal())
+		if restoreErr != nil {
+			log.Printf("maintenance: restore recovery pending: %v", restoreErr)
 		}
-		cleanupRecovery, recoveryErr := queueCleanupDockerRecovery(m.dir)
-		if recoveryErr != nil {
-			log.Printf("maintenance: queue Docker cleanup recovery: %v", recoveryErr)
+		jobsErr := m.recoverJobs()
+		if jobsErr != nil {
+			log.Printf("maintenance: job recovery: %v", jobsErr)
 		}
-		if state, _ := readSSDMigration(); !cleanupRecovery && recoveryErr == nil && state.State != "active" {
-			if resumeErr := resumeApplications(m.dir); resumeErr != nil {
-				log.Printf("maintenance: resume services: %v", resumeErr)
-			}
+		if restoreErr == nil && jobsErr == nil {
+			m.resumeMaintenanceRuntime()
 		}
-	}
-	unlock()
-	if err != nil {
-		return err
-	}
+	}()
 	server := &http.Server{
 		ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 20 * time.Second,
 		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {

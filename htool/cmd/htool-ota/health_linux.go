@@ -588,11 +588,15 @@ func cleanCompletedTask(installed fwcheck.Metadata, current otarecovery.BootReco
 		return err
 	}
 	if installed.Layout == otabundle.DirectoryLayout {
-		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-		defer cancel()
 		if candidate && !deferPredecessor {
-			deferPredecessor = task.DockerReferences == nil || otarecovery.VerifyDockerReferences(ctx, "ota-docker-store-digest", *task.DockerReferences) != nil
+			verify, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+			deferPredecessor = task.DockerReferences == nil ||
+				otarecovery.VerifyDockerReferences(verify, "ota-docker-store-digest", *task.DockerReferences) != nil ||
+				checkDormantDeploymentReferences(verify, []uint64{obsolete}) != nil
+			cancel()
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
 		disk, err := runningDirectoryDisk(ctx, current.ConfirmedSequence)
 		if err != nil {
 			return err

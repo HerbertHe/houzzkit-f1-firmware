@@ -3,8 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/otarecovery"
@@ -42,11 +46,17 @@ func pruneRuntimeRepair(id uint64, revision string) error {
 	if err != nil {
 		return err
 	}
+	if err := checkDormantDeploymentReferences(ctx, state.Retained); err != nil {
+		return err
+	}
 	snapshot, err := otarecovery.ReadDockerCleanupSnapshot(ctx)
 	if err != nil {
 		return err
 	}
 	return otarecovery.WithDockerStopped(ctx, maintenanceStatePath, snapshot, func() error {
+		if err := checkDormantDeploymentReferences(ctx, state.Retained); err != nil {
+			return err
+		}
 		for _, deployment := range state.Retained {
 			if err := removeCandidateDirectories(disk, deployment, false); err != nil {
 				return err
@@ -57,4 +67,20 @@ func pruneRuntimeRepair(id uint64, revision string) error {
 		}
 		return syncDir(filepath.Dir(otarecovery.RuntimeCleanupPath))
 	})
+}
+
+func checkDormantDeploymentReferences(ctx context.Context, retained []uint64) error {
+	args := []string{"check-ota-compose-cleanup"}
+	for _, seq := range retained {
+		args = append(args, strconv.FormatUint(seq, 10))
+	}
+	out, err := exec.CommandContext(ctx, "/usr/local/bin/htoold", args...).CombinedOutput()
+	if err != nil {
+		detail := strings.TrimSpace(string(out))
+		if detail == "" {
+			detail = err.Error()
+		}
+		return fmt.Errorf("无法核对旧部署的 Compose 引用：%s", detail)
+	}
+	return nil
 }

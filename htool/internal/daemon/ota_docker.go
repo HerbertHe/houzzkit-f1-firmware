@@ -51,13 +51,70 @@ func dockerSettingsDelta(defaults, current map[string]any) (map[string]any, erro
 	return delta, err
 }
 
+func dockerLogDriver(settings map[string]any) string {
+	if value, exists := settings["log-driver"]; exists {
+		driver, _ := value.(string)
+		return driver
+	}
+	return "json-file"
+}
+
+func dockerLoggingOptions(settings map[string]any) (map[string]any, error) {
+	value, present := settings["log-opts"]
+	if !present {
+		return nil, nil
+	}
+	options, ok := value.(map[string]any)
+	if !ok || options == nil {
+		return nil, errors.New("Docker log-opts 必须是 JSON 对象")
+	}
+	for option, value := range options {
+		if _, ok := value.(string); !ok {
+			return nil, fmt.Errorf("Docker 日志选项 %q 必须使用字符串", option)
+		}
+	}
+	return options, nil
+}
+
 func planDockerSettings(defaults, current map[string]any) (map[string]any, []string, error) {
 	if current["data-root"] != managedDockerRoot {
 		return nil, nil, errors.New("OTA 要求 Docker data-root 为 /userdata/docker")
 	}
 	delta := make(map[string]any)
 	var repaired []string
+	mergeLogging := dockerLogDriver(defaults) == "json-file" && dockerLogDriver(current) == "json-file"
+	if mergeLogging {
+		baseOptions, err := dockerLoggingOptions(defaults)
+		if err != nil {
+			return nil, nil, err
+		}
+		options, err := dockerLoggingOptions(current)
+		if err != nil {
+			return nil, nil, err
+		}
+		overrides := make(map[string]any)
+		for key, value := range options {
+			if value != baseOptions[key] {
+				overrides[key] = value
+			}
+		}
+		if len(overrides) != 0 {
+			delta["log-opts"] = overrides
+		}
+		for key := range baseOptions {
+			if _, exists := options[key]; !exists {
+				repaired = append(repaired, "log-opts")
+				break
+			}
+		}
+		if _, exists := current["log-opts"]; !exists && len(baseOptions) == 0 && baseOptions != nil {
+			repaired = append(repaired, "log-opts")
+		}
+	}
 	for _, key := range slices.Sorted(maps.Keys(current)) {
+		if key == "log-opts" && mergeLogging {
+			continue
+		}
 		value := current[key]
 		if value == nil {
 			return nil, nil, errors.New("Docker 配置不可包含 null 值")
@@ -71,6 +128,9 @@ func planDockerSettings(defaults, current map[string]any) (map[string]any, []str
 		delta[key] = value
 	}
 	for _, key := range slices.Sorted(maps.Keys(defaults)) {
+		if key == "log-opts" && mergeLogging {
+			continue
+		}
 		if _, exists := current[key]; exists {
 			continue
 		}
@@ -88,6 +148,7 @@ func planDockerSettings(defaults, current map[string]any) (map[string]any, []str
 	if err != nil || len(raw) > 64<<10 {
 		return nil, nil, errors.New("Docker 配置检查点过大或无效")
 	}
+	slices.Sort(repaired)
 	return delta, repaired, nil
 }
 
@@ -144,7 +205,20 @@ func mergeDockerOTASettings(defaults, delta map[string]any) (map[string]any, err
 		if !replayDockerKeys[key] {
 			return nil, errors.New("Docker 配置检查点包含不受支持的项")
 		}
-		if value == nil {
+		if key == "log-opts" && dockerLogDriver(defaults) == "json-file" {
+			base, err := dockerLoggingOptions(defaults)
+			if err != nil {
+				return nil, err
+			}
+			overrides, err := dockerLoggingOptions(delta)
+			if err != nil {
+				return nil, err
+			}
+			options := make(map[string]any)
+			maps.Copy(options, base)
+			maps.Copy(options, overrides)
+			settings[key] = options
+		} else if value == nil {
 			delete(settings, key)
 		} else {
 			settings[key] = value

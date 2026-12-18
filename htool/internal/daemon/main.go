@@ -217,6 +217,17 @@ func Run() {
 		}
 		return
 	}
+	if len(os.Args) >= 2 && os.Args[1] == "check-ota-compose-cleanup" {
+		if os.Geteuid() != 0 {
+			log.Fatal("OTA runtime inspection requires root")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := checkDormantDeploymentReferences(ctx, os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "ota-runtime-plan" {
 		if os.Geteuid() != 0 {
 			log.Fatal("OTA runtime inspection requires root")

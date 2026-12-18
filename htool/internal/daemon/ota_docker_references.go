@@ -151,7 +151,9 @@ func reportOTADockerReferences(ctx context.Context, action string) error {
 		return nil
 	}
 	paths := make(map[string]string)
-	if err := verifyOTARuntimeReferences(ctx, func(path string) error {
+	// Automatic retirement needs the pre-upgrade paths of dormant projects
+	// too. An incomplete project scan defers retirement, never installation.
+	if err := verifyOTARuntimeReferences(ctx, automatic, func(path string) error {
 		resolved, err := filepath.EvalSymlinks(path)
 		if err != nil {
 			return err

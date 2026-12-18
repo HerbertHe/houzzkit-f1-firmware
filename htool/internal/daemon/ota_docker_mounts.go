@@ -24,12 +24,12 @@ type otaContainer struct {
 }
 
 func checkDockerOTAMounts(ctx context.Context) error {
-	return checkDockerOTAReferences(ctx, nil)
+	return checkDockerOTAReferences(ctx, false, nil)
 }
 
-func checkDockerOTAReferences(ctx context.Context, record func(string) error) error {
+func checkDockerOTAReferences(ctx context.Context, projects bool, record func(string) error) error {
 	var blockers []error
-	err := inspectDockerOTAMounts(ctx, false, true, func(item otaDockerData) {
+	err := inspectDockerOTAMounts(ctx, projects, true, func(item otaDockerData) {
 		if item.State == "review" {
 			blockers = append(blockers, fmt.Errorf("%s 的 %q：%s", item.Name, item.Path, item.Detail))
 		} else if record != nil && item.State == "protected" {
@@ -157,7 +157,7 @@ func inspectDockerOTAMounts(ctx context.Context, projects, dockerRunning bool, e
 			check(name, volume.Mountpoint, true, false)
 		}
 	}
-	return nil
+	return ctx.Err()
 }
 
 func isOTAManagedPath(path string, userdata resetMount, mounts []resetMount, ssdMounts ...resetMount) bool {

@@ -167,12 +167,13 @@ func (m *maintenance) serveCleanupInventory(w http.ResponseWriter, r *http.Reque
 				item.State, item.Detail = "protected", "暂时无法核对旧副本的挂载。"
 			} else {
 				var total uint64
-				known, mixed := true, false
+				known, mixed, found := true, false, false
 				for key, path := range job.Paths {
 					if !oldRestoreCopy(job.ID, key, path) {
 						continue
 					}
 					if err := restoreCopyMount(path, mounts); err != nil {
+						found = true
 						item.State, item.Detail, item.Device = "protected", err.Error(), ""
 						known = false
 						break
@@ -180,6 +181,7 @@ func (m *maintenance) serveCleanupInventory(w http.ResponseWriter, r *http.Reque
 					if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 						continue
 					}
+					found = true
 					location := device(path)
 					if location == "" || item.Device != "" && item.Device != location {
 						known, mixed = false, true
@@ -195,6 +197,9 @@ func (m *maintenance) serveCleanupInventory(w http.ResponseWriter, r *http.Reque
 						continue
 					}
 					total += *bytes
+				}
+				if !found {
+					continue
 				}
 				if known {
 					item.Bytes = &total
@@ -234,7 +239,7 @@ func (m *maintenance) serveCleanupInventory(w http.ResponseWriter, r *http.Reque
 			item.Detail = fmt.Sprintf("%d 个部署保留用于修复或找回数据。", len(state.Retained))
 			if !busy && !holdPending && !runtime.RestartDocker && path == otarecovery.RuntimeCleanupPath && state.Recovered {
 				item.State = "review"
-				item.Detail = fmt.Sprintf("共 %d 个部署。清理前需核对容器、卷和挂载。", len(state.Retained))
+				item.Detail = fmt.Sprintf("共 %d 个部署。清理前需核对容器、卷、Compose 项目和挂载。", len(state.Retained))
 			}
 			var total uint64
 			known := true

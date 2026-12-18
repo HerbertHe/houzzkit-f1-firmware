@@ -123,3 +123,21 @@ func TestRestoreCleanupProtectsDormantComposeReferences(t *testing.T) {
 		t.Fatalf("unrelated projects blocked cleanup: %v", err)
 	}
 }
+
+func TestDormantComposeRetainsOnlyCopyInOldDeployment(t *testing.T) {
+	root := t.TempDir()
+	path := "/opt/legacy/data"
+	old := filepath.Join(root, "opt/legacy/data")
+	if err := os.MkdirAll(old, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := retainedComposeSource(path, "", true, true, []string{root}); got != old {
+		t.Fatalf("lost old deployment source: got %q, want %q", got, old)
+	}
+	if got := retainedComposeSource(path, "/userdata/data", true, false, []string{root}); got != "" {
+		t.Fatalf("relocated source still blocked cleanup: %q", got)
+	}
+	if got := retainedComposeSource("/opt/missing", "", true, true, []string{root}); got != "" {
+		t.Fatalf("missing source that also does not exist in old deployment blocked cleanup: %q", got)
+	}
+}

@@ -82,7 +82,11 @@ func (m *maintenance) serveOTADockerRepairPlan(w http.ResponseWriter, r *http.Re
 	if _, repairs, err := planDockerOTASettings("/etc"); err != nil {
 		plan.add(otaDockerData{Name: "Docker 配置", Path: "/etc/docker/daemon.json", State: "review", Detail: err.Error()})
 	} else if plan.DockerRoot == managedDockerRoot {
-		plan.CandidateDefaults = repairs
+		if err := verifyLiveDockerConfigSource(ctx); err != nil {
+			plan.add(otaDockerData{Name: "Docker 实际启动配置", State: "review", Detail: err.Error()})
+		} else {
+			plan.CandidateDefaults = repairs
+		}
 	}
 
 	panel, _ := inspectOTAPanel("/")
@@ -107,7 +111,8 @@ func (m *maintenance) serveOTADockerRepairPlan(w http.ResponseWriter, r *http.Re
 	}
 	if jobs, err := m.jobs(); err == nil {
 		for _, job := range jobs {
-			if strings.HasPrefix(job.Kind, "ota-repair-") && len(plan.CopyJobs) < 10 {
+			if strings.HasPrefix(job.Kind, "ota-repair-") &&
+				(len(plan.CopyJobs) < 10 || job.State == "cleanup-pending" || job.State == "running" || job.State == "publishing") {
 				plan.CopyJobs = append(plan.CopyJobs, job)
 			}
 		}

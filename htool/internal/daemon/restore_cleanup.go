@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -126,17 +127,30 @@ func checkRestoreComposeReferences(ctx context.Context, copies []restoreCopy, sc
 	if len(copies) == 0 {
 		return nil
 	}
-	var blocker error
-	projectScan := newOTAComposeScan(ctx, func(name, path string, _, bind bool) bool {
+	return checkComposeCleanupReferences(ctx, scan, func(path string, bind bool) string {
 		resolved, _ := filepath.EvalSymlinks(path)
 		for _, copy := range copies {
-			if mountedUnder(path, copy.Path) || resolved != "" && (mountedUnder(resolved, copy.Path) ||
-				bind && mountedUnder(copy.Path, resolved)) {
-				if blocker == nil {
-					blocker = fmt.Errorf("%s 仍引用旧副本 %s", name, copy.Path)
-				}
-				return false
+			if overlapsCleanupPath(path, resolved, copy.Path, bind) {
+				return copy.Path
 			}
+		}
+		return ""
+	})
+}
+
+func overlapsCleanupPath(path, resolved, old string, bind bool) bool {
+	return mountedUnder(path, old) || bind && mountedUnder(old, path) ||
+		resolved != "" && (mountedUnder(resolved, old) || bind && mountedUnder(old, resolved))
+}
+
+func checkComposeCleanupReferences(ctx context.Context, scan func(*otaComposeScan), referencedOldPath func(string, bool) string) error {
+	var blocker error
+	projectScan := newOTAComposeScan(ctx, func(name, path string, _, bind bool) bool {
+		if old := referencedOldPath(path, bind); old != "" {
+			if blocker == nil {
+				blocker = fmt.Errorf("%s 仍引用待清理数据 %s", name, old)
+			}
+			return false
 		}
 		return true
 	}, func(item otaDockerData) {
@@ -146,6 +160,48 @@ func checkRestoreComposeReferences(ctx context.Context, copies []restoreCopy, sc
 	})
 	scan(projectScan)
 	return errors.Join(blocker, ctx.Err())
+}
+
+func checkDormantDeploymentReferences(ctx context.Context, retained []string) error {
+	if len(retained) == 0 || len(retained) > 16 {
+		return errors.New("无效的旧部署清单")
+	}
+	roots := make([]string, 0, len(retained))
+	boots := make([]string, 0, len(retained))
+	for _, id := range retained {
+		seq, err := strconv.ParseUint(id, 10, 64)
+		if err != nil || seq == 0 || strconv.FormatUint(seq, 10) != id {
+			return errors.New("无效的旧部署编号")
+		}
+		roots = append(roots, filepath.Join("/run/houzzkit/sysroot/deployments", id))
+		boots = append(boots, filepath.Join("/boot/deployments", id))
+	}
+	return checkComposeCleanupReferences(ctx, (*otaComposeScan).scanDefaultProjects, func(path string, bind bool) string {
+		resolved, err := filepath.EvalSymlinks(path)
+		for _, boot := range boots {
+			if overlapsCleanupPath(path, resolved, boot, bind) {
+				return boot
+			}
+		}
+		return retainedComposeSource(path, resolved, bind, errors.Is(err, os.ErrNotExist), roots)
+	})
+}
+
+func retainedComposeSource(path, resolved string, bind, missing bool, roots []string) string {
+	for _, root := range roots {
+		if overlapsCleanupPath(path, resolved, root, bind) {
+			return root
+		}
+		if missing {
+			// A project can still refer to an absolute path that only existed
+			// when this deployment was mounted as /.
+			old := filepath.Join(root, strings.TrimPrefix(path, "/"))
+			if _, err := os.Lstat(old); !errors.Is(err, os.ErrNotExist) {
+				return old
+			}
+		}
+	}
+	return ""
 }
 
 func restoreCleanupDockerSnapshot(ctx context.Context, copies []restoreCopy) (otarecovery.DockerReferences, error) {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -205,7 +206,22 @@ func (m *maintenance) repairLiveDockerDefaults(ctx context.Context) error {
 		return nil
 	}
 	for _, key := range repair {
-		current[key] = base[key]
+		if key == "log-opts" && dockerLogDriver(base) == "json-file" {
+			baseOptions, err := dockerLoggingOptions(base)
+			if err != nil {
+				return err
+			}
+			currentOptions, err := dockerLoggingOptions(current)
+			if err != nil {
+				return err
+			}
+			options := make(map[string]any)
+			maps.Copy(options, baseOptions)
+			maps.Copy(options, currentOptions)
+			current[key] = options
+		} else {
+			current[key] = base[key]
+		}
 	}
 	raw, err := json.MarshalIndent(current, "", "  ")
 	if err != nil {
@@ -347,10 +363,10 @@ func resumeOTARepairRuntime(ctx context.Context, value string, recreated bool) e
 }
 
 func verifyOTARuntime(ctx context.Context) error {
-	return verifyOTARuntimeReferences(ctx, nil)
+	return verifyOTARuntimeReferences(ctx, false, nil)
 }
 
-func verifyOTARuntimeReferences(ctx context.Context, record func(string) error) error {
+func verifyOTARuntimeReferences(ctx context.Context, projects bool, record func(string) error) error {
 	// Check the daemon before using the Docker CLI. A stopped daemon may
 	// still have saved container references, and its socket can restart it.
 	if err := verifyLiveDockerConfigSource(ctx); err != nil {
@@ -363,7 +379,7 @@ func verifyOTARuntimeReferences(ctx context.Context, record func(string) error) 
 	if err != nil || strings.TrimSpace(string(root)) != managedDockerRoot || containerdRoot(ctx) != "/userdata/containerd" {
 		return errors.New("Docker 或 containerd 未使用预期的受管数据目录")
 	}
-	return checkDockerOTAReferences(ctx, record)
+	return checkDockerOTAReferences(ctx, projects, record)
 }
 
 func verifyLiveDockerConfigSource(ctx context.Context) error {

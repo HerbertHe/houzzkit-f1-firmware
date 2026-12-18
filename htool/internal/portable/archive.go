@@ -20,6 +20,7 @@ import (
 
 const Version = 2
 const MaxManifest = 1 << 20
+const MaxItems = 1024
 const MaxBytes = int64(64) << 30
 
 var itemID = regexp.MustCompile("^[a-z][a-z0-9-]{0,79}$")
@@ -93,7 +94,7 @@ type Writer struct {
 
 func validManifest(m Manifest) error {
 	if (m.Version != 1 && m.Version != Version) || (m.Kind != "backup" && m.Kind != "logs") ||
-		m.Created.IsZero() || len(m.Items) == 0 || len(m.Items) > 1024 {
+		m.Created.IsZero() || len(m.Items) == 0 || len(m.Items) > MaxItems {
 		return errors.New("unsupported or invalid backup manifest")
 	}
 	seen := make(map[string]bool)

@@ -127,11 +127,11 @@ func TestMaintenanceStopsOnlyRelatedPersistentContainers(t *testing.T) {
 		t.Fatal(err)
 	}
 	sources := []backupSource{{Item: portable.Item{Status: "ready"}, path: "/srv"}}
-	stop, err := containersToStop(containers[:2], sources)
+	stop, err := containersToStop(containers[:2], sources, nil)
 	if err != nil || len(stop) != 1 || stop[0] != "business" {
 		t.Fatalf("stop list %v, error %v", stop, err)
 	}
-	if stop, err := containersToStop(containers, sources); stop != nil || err == nil {
+	if stop, err := containersToStop(containers, sources, nil); stop != nil || err == nil {
 		t.Fatalf("automatic removal was not blocked: %v, %v", stop, err)
 	}
 	if !containerListed([]string{"abcdef0123456789"}, "abcdef012345") ||

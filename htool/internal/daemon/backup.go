@@ -199,7 +199,7 @@ func backupInventory(ctx context.Context, profile string) (portable.Manifest, []
 		packageItem.Status, packageItem.Note = "unavailable", "无法读取 APT 清单"
 	}
 	sources = append(sources, packageItem)
-	mounts, err := readResetMounts(ctx)
+	mounts, err := readResetMounts(ctx, "--task", "1")
 	if err != nil {
 		return m, nil, err
 	}
@@ -262,10 +262,8 @@ func backupInventory(ctx context.Context, profile string) (portable.Manifest, []
 	if dockerReady {
 		sources = append(sources, dockerBackupGaps(ctx, sources, mounts)...)
 	}
-	for _, s := range sources {
-		m.Items = append(m.Items, s.Item)
-	}
-	return m, sources, nil
+	m, err = backupManifestForSources(m, sources)
+	return m, sources, err
 }
 
 // Record user data outside the supported trees so a valid archive is not
@@ -291,9 +289,9 @@ func dockerBackupGaps(ctx context.Context, sources []backupSource, mounts []rese
 			if bind && dockerRuntimeMount(path, resolved, writable, coveringMount(resolved, mounts)) {
 				return
 			}
-			if covered, aliasPreserved := backupDockerPathCoverage(hostDataPath(path), resolved, sources); covered {
+			if covered, aliasPreserved := backupDockerPathCoverage(hostDataPath(path), resolved, sources, mounts); covered {
 				if !aliasPreserved {
-					add(kind, path, "链接指向的数据会归档，部署使用的链接需单独记录或重建")
+					add(kind, path, "目标数据会归档，部署使用的链接或绑定挂载需单独记录或重建")
 				}
 				return
 			}
@@ -331,18 +329,20 @@ func dockerBackupGaps(ctx context.Context, sources []backupSource, mounts []rese
 	return missing
 }
 
-func backupDockerPathCoverage(path, resolved string, sources []backupSource) (covered, aliasPreserved bool) {
+func backupDockerPathCoverage(path, resolved string, sources []backupSource, mounts []resetMount) (covered, aliasPreserved bool) {
 	info, err := os.Stat(resolved)
 	if err != nil || !info.IsDir() && !info.Mode().IsRegular() {
 		return false, false
 	}
 	for _, item := range sources {
 		// Ready directory sources were already checked for independent mounts.
-		if item.Status != "ready" || item.path == "" || !mountedUnder(resolved, item.path) {
+		if item.Status != "ready" || item.path == "" || !backupPathWithin(resolved, item.path, mounts) {
 			continue
 		}
 		covered = true
-		if path == resolved || backupKeepsLocalAlias(item.path, path, resolved) {
+		// The archive can restore an in-tree name or a supported relative
+		// link. A separate bind mount has to be recreated by the operator.
+		if mountedUnder(resolved, item.path) && (path == resolved || backupKeepsLocalAlias(item.path, path, resolved)) {
 			return true, true
 		}
 	}
@@ -517,7 +517,7 @@ type runningContainer struct {
 	Mounts     []struct{ Source string }
 }
 
-func containersToStop(containers []runningContainer, sources []backupSource) ([]string, error) {
+func containersToStop(containers []runningContainer, sources []backupSource, mounts []resetMount) ([]string, error) {
 	var ids []string
 	for _, container := range containers {
 		related := false
@@ -531,7 +531,7 @@ func containersToStop(containers []runningContainer, sources []backupSource) ([]
 			}
 			for _, source := range sources {
 				if source.Status == "ready" && source.path != "" &&
-					(mountedUnder(source.path, mountPath) || mountedUnder(mountPath, source.path)) {
+					backupMountOverlaps(mountPath, source.path, mounts) {
 					related = true
 					break
 				}
@@ -578,6 +578,10 @@ func pauseApplications(ctx context.Context, stateDir string, sources []backupSou
 	state := pausedRuntime{}
 	if checkDocker && runtimeErr == nil {
 		if _, err := os.Stat("/run/docker.sock"); err == nil {
+			mounts, err := readResetMounts(ctx, "--task", "1")
+			if err != nil {
+				return nil, err
+			}
 			list, err := docker(ctx, "ps", "-q", "--no-trunc")
 			if err != nil {
 				return nil, fmt.Errorf("无法确认运行中的容器：%w", err)
@@ -592,7 +596,7 @@ func pauseApplications(ctx context.Context, stateDir string, sources []backupSou
 				if err := json.Unmarshal(data, &containers); err != nil {
 					return nil, err
 				}
-				stop, err := containersToStop(containers, sources)
+				stop, err := containersToStop(containers, sources, mounts)
 				if err != nil {
 					return nil, err
 				}
@@ -775,8 +779,12 @@ func writeBackup(ctx context.Context, stateDir string, dst io.Writer, m portable
 				if err != nil {
 					return false, fmt.Errorf("%s: %w", source.Name, err), nil
 				}
-				m.Items[i].Root = metadata
+				sources[i].Root = metadata
 			}
+		}
+		m, err = backupManifestForSources(m, sources)
+		if err != nil {
+			return false, err, nil
 		}
 	}
 	writer, err := portable.NewWriter(dst, m)

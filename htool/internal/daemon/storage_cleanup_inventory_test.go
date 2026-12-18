@@ -261,13 +261,13 @@ func TestBackupReportsDataAndAliasesSeparately(t *testing.T) {
 		{filepath.Join(tree, "escape"), outside, false, false},
 		{fifo, fifo, false, false},
 	} {
-		covered, alias := backupDockerPathCoverage(tc.path, tc.resolved, sources)
+		covered, alias := backupDockerPathCoverage(tc.path, tc.resolved, sources, nil)
 		if covered != tc.covered || alias != tc.alias {
 			t.Errorf("coverage of %q is (%t, %t), want (%t, %t)", tc.path, covered, alias, tc.covered, tc.alias)
 		}
 	}
 	sources[0].Status = "unavailable"
-	if covered, _ := backupDockerPathCoverage(project, project, sources); covered {
+	if covered, _ := backupDockerPathCoverage(project, project, sources, nil); covered {
 		t.Fatal("unavailable source reported as included")
 	}
 }

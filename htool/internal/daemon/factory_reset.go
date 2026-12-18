@@ -31,6 +31,7 @@ type factoryPlan struct {
 
 type resetMount struct {
 	Target, Source, Fstype string
+	Device                 string `json:"maj:min"`
 	Options                string `json:"fs-options"`
 	FSRoot                 string `json:"fsroot"`
 }
@@ -110,7 +111,7 @@ func resetPending(path string) bool {
 }
 
 func readResetMounts(ctx context.Context, options ...string) ([]resetMount, error) {
-	args := append([]string{"--json", "--list", "-o", "TARGET,SOURCE,FSTYPE,FS-OPTIONS,FSROOT"}, options...)
+	args := append([]string{"--json", "--list", "-o", "TARGET,SOURCE,FSTYPE,FS-OPTIONS,FSROOT,MAJ:MIN"}, options...)
 	data, err := exec.CommandContext(ctx, "/usr/bin/findmnt", args...).Output()
 	if err != nil {
 		return nil, errors.New("无法读取当前挂载")

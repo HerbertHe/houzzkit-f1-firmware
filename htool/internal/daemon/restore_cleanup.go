@@ -11,10 +11,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/otarecovery"
+	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/portable"
 )
+
+const oldRestoreKind = "restore"
+const recoveredKind = "recovered"
 
 func oldRestoreCopy(jobID, itemID, path string) bool {
 	return opaqueID.MatchString(jobID) && rooted(path) &&
@@ -22,16 +27,25 @@ func oldRestoreCopy(jobID, itemID, path string) bool {
 		resetCopyPattern.MatchString(filepath.Base(path))
 }
 
-func hasRestoreCopies(job maintenanceJob) bool {
+func (m *maintenance) restoreOutput(job maintenanceJob, kind string) map[string]string {
 	if job.Kind != "restore" || (job.State != "complete" && job.State != "committed-warning") {
-		return false
+		return nil
 	}
+	paths := make(map[string]string)
 	for itemID, path := range job.Paths {
-		if oldRestoreCopy(job.ID, itemID, path) {
-			return true
+		if kind == oldRestoreKind && oldRestoreCopy(job.ID, itemID, path) {
+			paths[itemID] = path
+		}
+		if kind == recoveredKind && opaqueID.MatchString(job.ID) && portable.ValidItemID(itemID) &&
+			path == filepath.Join(m.dir, recoveredKind, job.ID, itemID) {
+			paths[itemID] = path
 		}
 	}
-	return false
+	return paths
+}
+
+func (m *maintenance) hasRestoreOutput(job maintenanceJob) bool {
+	return len(m.restoreOutput(job, oldRestoreKind)) != 0 || len(m.restoreOutput(job, recoveredKind)) != 0
 }
 
 type restoreCopy struct {
@@ -47,7 +61,7 @@ func restoreCopyMount(path string, mounts []resetMount) error {
 	origin := coveringMount(path, mounts)
 	relative, err := filepath.Rel(origin.Target, path)
 	if err != nil || !filepath.IsAbs(origin.FSRoot) || origin.Source == "" {
-		return errors.New("无法核对旧副本在文件系统中的位置")
+		return errors.New("无法核对还原产物在文件系统中的位置")
 	}
 	mountSource := func(mount resetMount) string {
 		source := strings.TrimSuffix(mount.Source, "["+mount.FSRoot+"]")
@@ -61,33 +75,37 @@ func restoreCopyMount(path string, mounts []resetMount) error {
 	source := mountSource(origin)
 	subtree := filepath.Join(origin.FSRoot, relative)
 	for _, mount := range mounts {
-		if mount.Target != "" && mount.Target != origin.Target && mount.Fstype == origin.Fstype &&
-			mountSource(mount) == source &&
-			filepath.IsAbs(mount.FSRoot) && mountedUnder(mount.FSRoot, subtree) {
-			return fmt.Errorf("旧副本仍被挂载：%s", mount.Target)
+		// The directory-OTA boot path exposes its physical filesystem here.
+		// Other bind aliases can keep a parent of the cleanup path in use.
+		internalRoot := mount.Target == "/run/houzzkit/sysroot" && mount.FSRoot == "/"
+		if !internalRoot && mount.Target != "" && mount.Target != origin.Target && mount.Fstype == origin.Fstype &&
+			mountSource(mount) == source && filepath.IsAbs(mount.FSRoot) &&
+			(mountedUnder(mount.FSRoot, subtree) || mountedUnder(subtree, mount.FSRoot)) {
+			return fmt.Errorf("还原产物仍被挂载：%s", mount.Target)
 		}
 	}
 	return nil
 }
 
-func (m *maintenance) restoreCopies(ctx context.Context, id string) (maintenanceJob, []restoreCopy, error) {
+func (m *maintenance) restoreCopies(ctx context.Context, id, kind string) (maintenanceJob, []restoreCopy, error) {
 	var job maintenanceJob
 	data, err := os.ReadFile(filepath.Join(m.dir, "jobs", id+".json"))
 	if err != nil {
 		return job, nil, err
 	}
-	if err := json.Unmarshal(data, &job); err != nil || job.ID != id || !hasRestoreCopies(job) {
-		return job, nil, errors.New("该任务没有可清理的旧副本")
+	if err := json.Unmarshal(data, &job); err != nil || job.ID != id {
+		return job, nil, errors.New("无法读取还原任务")
 	}
-	mounts, err := readResetMounts(ctx)
+	paths := m.restoreOutput(job, kind)
+	if len(paths) == 0 {
+		return job, nil, errors.New("该任务没有这类可清理的文件")
+	}
+	mounts, err := readResetMounts(ctx, "--task", "1")
 	if err != nil {
 		return job, nil, err
 	}
 	copies := make([]restoreCopy, 0)
-	for itemID, path := range job.Paths {
-		if !oldRestoreCopy(id, itemID, path) {
-			continue
-		}
+	for itemID, path := range paths {
 		if err := restoreCopyMount(path, mounts); err != nil {
 			return job, nil, err
 		}
@@ -99,7 +117,7 @@ func (m *maintenance) restoreCopies(ctx context.Context, id string) (maintenance
 		}
 		identity := directoryIdentity(path)
 		if identity == "" || !realDirectory(path) {
-			return job, nil, fmt.Errorf("旧副本目录已变化：%s", path)
+			return job, nil, fmt.Errorf("还原产物目录已变化：%s", path)
 		}
 		copies = append(copies, restoreCopy{ID: itemID, Path: path, Identity: identity})
 	}
@@ -229,6 +247,15 @@ func restoreCleanupDockerSnapshot(ctx context.Context, copies []restoreCopy) (ot
 
 func (m *maintenance) cleanupRestoreCopies(w http.ResponseWriter, r *http.Request, owner string) {
 	id := r.URL.Query().Get("id")
+	kind := r.URL.Query().Get("kind")
+	if kind == "" {
+		kind = oldRestoreKind
+	}
+	if kind != oldRestoreKind && kind != recoveredKind {
+		maintenanceError(w, errors.New("无效的还原清理类型"))
+		return
+	}
+	grantKind := "restore-cleanup:" + kind
 	if !opaqueID.MatchString(id) {
 		maintenanceError(w, errors.New("无效的还原任务编号"))
 		return
@@ -247,19 +274,19 @@ func (m *maintenance) cleanupRestoreCopies(w http.ResponseWriter, r *http.Reques
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	job, copies, err := m.restoreCopies(ctx, id)
+	job, copies, err := m.restoreCopies(ctx, id, kind)
 	if err != nil {
 		maintenanceError(w, err)
 		return
 	}
-	const stale = "旧副本或停写范围已变化，请重新预览"
+	const stale = "清理文件或停写范围已变化，请重新预览"
 	run, stop := context.WithTimeout(context.WithoutCancel(r.Context()), 90*time.Second)
 	defer stop()
 	snapshotCtx := ctx
 	var grant maintenanceGrant
 	if r.Method == http.MethodPost {
 		var ok bool
-		grant, ok = m.useGrant(r.URL.Query().Get("key"), "restore-cleanup", owner)
+		grant, ok = m.useGrant(r.URL.Query().Get("key"), grantKind, owner)
 		if !ok || grant.job != id {
 			maintenanceError(w, errors.New(stale))
 			return
@@ -286,7 +313,7 @@ func (m *maintenance) cleanupRestoreCopies(w http.ResponseWriter, r *http.Reques
 	}
 	revision := string(encoded)
 	if r.Method == http.MethodGet {
-		key, err := m.newGrant(maintenanceGrant{owner: owner, kind: "restore-cleanup", job: id, revision: revision})
+		key, err := m.newGrant(maintenanceGrant{owner: owner, kind: grantKind, job: id, revision: revision})
 		if err != nil {
 			maintenanceError(w, err)
 			return
@@ -306,7 +333,7 @@ func (m *maintenance) cleanupRestoreCopies(w http.ResponseWriter, r *http.Reques
 		}
 		for _, copy := range copies {
 			check, cancel := context.WithTimeout(run, 5*time.Second)
-			mounts, mountErr := readResetMounts(check)
+			mounts, mountErr := readResetMounts(check, "--task", "1")
 			cancel()
 			if mountErr != nil {
 				err = mountErr
@@ -316,7 +343,7 @@ func (m *maintenance) cleanupRestoreCopies(w http.ResponseWriter, r *http.Reques
 				break
 			}
 			if !realDirectory(filepath.Dir(copy.Path)) || directoryIdentity(copy.Path) != copy.Identity {
-				err = fmt.Errorf("旧副本目录已变化：%s", copy.Path)
+				err = fmt.Errorf("还原产物目录已变化：%s", copy.Path)
 				break
 			}
 			if err = os.RemoveAll(copy.Path); err != nil {
@@ -328,6 +355,16 @@ func (m *maintenance) cleanupRestoreCopies(w http.ResponseWriter, r *http.Reques
 			delete(job.Paths, copy.ID)
 			removed++
 		}
+		parent := filepath.Join(m.dir, recoveredKind, id)
+		if err == nil && kind == recoveredKind && len(copies) != 0 && realDirectory(parent) {
+			// Remove the task directory only if it is empty. Any unlisted
+			// file remains available for inspection.
+			if dirErr := os.Remove(parent); dirErr == nil {
+				err = syncDirectory(filepath.Dir(parent))
+			} else if !errors.Is(dirErr, os.ErrNotExist) && !errors.Is(dirErr, syscall.ENOTEMPTY) && !errors.Is(dirErr, syscall.EEXIST) {
+				err = dirErr
+			}
+		}
 		return errors.Join(err, m.save(job))
 	}
 	if pausesDocker {
@@ -335,9 +372,9 @@ func (m *maintenance) cleanupRestoreCopies(w http.ResponseWriter, r *http.Reques
 	} else {
 		err = remove()
 	}
-	m.logs.add("audit", "info", id, fmt.Sprintf("已清理 %d 个还原旧副本", removed))
+	m.logs.add("audit", "info", id, fmt.Sprintf("已清理 %d 个已确认的还原产物", removed))
 	if err != nil {
-		maintenanceError(w, fmt.Errorf("已清理 %d 个旧副本，剩余项目请重新预览：%w", removed, err))
+		maintenanceError(w, fmt.Errorf("已清理 %d 个项目，剩余项目请重新预览：%w", removed, err))
 		return
 	}
 	maintenanceJSON(w, map[string]int{"removed": removed})

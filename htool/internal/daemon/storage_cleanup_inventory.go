@@ -93,6 +93,61 @@ func allocatedCleanupFile(path string) *uint64 {
 	return &bytes
 }
 
+func restoreCleanupItem(ctx context.Context, paths map[string]string, kind, id string, busy bool, mounts []resetMount, device func(string) string) (cleanupItem, bool) {
+	if len(paths) == 0 {
+		return cleanupItem{}, false
+	}
+	title, detail := "还原前的旧副本", "核验当前数据后，预览旧副本清单。"
+	if kind == recoveredKind {
+		title, detail = "还原取回文件", "确认所取回的文件已转存或导入后再删除。"
+	}
+	item := cleanupItem{Kind: kind, ID: id, Title: title, State: "review",
+		Detail: detail}
+	if busy {
+		item.State = "protected"
+	}
+	if len(mounts) == 0 {
+		item.State, item.Detail = "protected", "暂时无法核对还原产物的挂载。"
+	} else {
+		var total uint64
+		known, mixed, found := true, false, false
+		for _, path := range paths {
+			if err := restoreCopyMount(path, mounts); err != nil {
+				found = true
+				item.State, item.Detail, item.Device = "protected", err.Error(), ""
+				known = false
+				break
+			}
+			if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			found = true
+			location := device(path)
+			if location == "" || item.Device != "" && item.Device != location {
+				known, mixed = false, true
+			}
+			if !mixed {
+				item.Device = location
+			} else {
+				item.Device = ""
+			}
+			bytes := cleanupUsage(ctx, path, mounts)
+			if bytes == nil {
+				known = false
+				continue
+			}
+			total += *bytes
+		}
+		if !found {
+			return cleanupItem{}, false
+		}
+		if known {
+			item.Bytes = &total
+		}
+	}
+	return item, true
+}
+
 func (m *maintenance) serveCleanupInventory(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("docker") == "1" {
 		m.serveCleanupDockerUsage(w, r)
@@ -144,7 +199,7 @@ func (m *maintenance) serveCleanupInventory(w http.ResponseWriter, r *http.Reque
 		plan.Notices = append(plan.Notices, "暂时无法读取归档和还原任务。")
 	}
 	for _, job := range jobs {
-		if ctx.Err() != nil || len(plan.Items) == cleanupInventoryLimit {
+		if ctx.Err() != nil || len(plan.Items) >= cleanupInventoryLimit {
 			plan.Notices = append(plan.Notices, "未列完的归档和还原副本可在维护任务中核对。")
 			break
 		}
@@ -165,55 +220,13 @@ func (m *maintenance) serveCleanupInventory(w http.ResponseWriter, r *http.Reque
 				item.Detail = "归档状态无法确认，或仍有维护任务。"
 			}
 			plan.add(item)
-		case hasRestoreCopies(job):
-			item := cleanupItem{Kind: "restore", ID: job.ID, Title: "还原前的旧副本", State: "review",
-				Detail: "核验当前数据后，预览旧副本清单。"}
-			if busy {
-				item.State = "protected"
-			}
-			if len(mounts) == 0 {
-				item.State, item.Detail = "protected", "暂时无法核对旧副本的挂载。"
-			} else {
-				var total uint64
-				known, mixed, found := true, false, false
-				for key, path := range job.Paths {
-					if !oldRestoreCopy(job.ID, key, path) {
-						continue
-					}
-					if err := restoreCopyMount(path, mounts); err != nil {
-						found = true
-						item.State, item.Detail, item.Device = "protected", err.Error(), ""
-						known = false
-						break
-					}
-					if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-						continue
-					}
-					found = true
-					location := device(path)
-					if location == "" || item.Device != "" && item.Device != location {
-						known, mixed = false, true
-					}
-					if !mixed {
-						item.Device = location
-					} else {
-						item.Device = ""
-					}
-					bytes := cleanupUsage(ctx, path, mounts)
-					if bytes == nil {
-						known = false
-						continue
-					}
-					total += *bytes
-				}
-				if !found {
-					continue
-				}
-				if known {
-					item.Bytes = &total
+		case job.Kind == "restore":
+			for _, kind := range []string{oldRestoreKind, recoveredKind} {
+				item, ok := restoreCleanupItem(ctx, m.restoreOutput(job, kind), kind, job.ID, busy, mounts, device)
+				if ok && len(plan.Items) < cleanupInventoryLimit {
+					plan.add(item)
 				}
 			}
-			plan.add(item)
 		case (job.Kind == "ota-repair-copy" || job.Kind == "ota-repair-docker") && job.State == "cleanup-pending":
 			plan.add(cleanupItem{Kind: "ota-repair", Title: "OTA 数据提取暂存", ID: job.ID, State: "review",
 				Detail: "在固件更新的修复计划中核对中断任务。"})

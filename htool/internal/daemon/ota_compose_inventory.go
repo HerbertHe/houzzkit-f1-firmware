@@ -173,7 +173,8 @@ func (s *otaComposeScan) scan(name, path, base string) {
 		if device := composeKey(options, "device"); device != nil {
 			flags := composeKey(options, "o")
 			if filepath.IsAbs(device.Value) || (flags != nil && strings.Contains(flags.Value, "bind")) {
-				s.path(name+" 的本地卷绑定", base, device)
+				readOnly := flags != nil && strings.Contains(","+flags.Value+",", ",ro,")
+				s.bind(name+" 的本地卷", base, device, readOnly)
 			} else {
 				s.review(name, path, "包含带宿主依赖的本地卷，请核对后端和恢复方式")
 			}
@@ -227,7 +228,7 @@ func (s *otaComposeScan) scan(name, path, base string) {
 				}
 			} else if volume.Kind == yaml.ScalarNode {
 				source, target, ok := strings.Cut(volume.Value, ":")
-				if ok && (strings.HasPrefix(source, ".") || strings.HasPrefix(source, "/") || strings.Contains(source, "$")) {
+				if ok && (strings.HasPrefix(source, ".") || strings.HasPrefix(source, "/") || strings.HasPrefix(source, "~") || strings.Contains(source, "$")) {
 					ref := *volume
 					ref.Value = source
 					_, mode, _ := strings.Cut(target, ":")

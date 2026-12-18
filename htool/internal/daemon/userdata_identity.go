@@ -41,8 +41,8 @@ func hostDataPath(path string) string {
 	if !usesUserdataProfile() {
 		return path
 	}
-	if path == "/srv" {
-		return userdataSrv
+	if mountedUnder(path, "/srv") {
+		return userdataSrv + strings.TrimPrefix(path, "/srv")
 	}
 	if path == "/opt/1panel" || strings.HasPrefix(path, "/opt/1panel/") {
 		return userdataPanel + strings.TrimPrefix(path, "/opt/1panel")

@@ -112,8 +112,13 @@ func (m *maintenance) discardUpload(id string) error {
 	return m.save(maintenanceJob{ID: id, Kind: "upload", State: "discarded"})
 }
 
-func (m *maintenance) visibleTasks(jobs []maintenanceJob) []maintenanceJob {
-	visible := make([]maintenanceJob, 0, min(len(jobs), 50)+1)
+type visibleMaintenanceTask struct {
+	maintenanceJob
+	RecoveredFiles bool `json:"recoveredFiles,omitempty"`
+}
+
+func (m *maintenance) visibleTasks(jobs []maintenanceJob) []visibleMaintenanceTask {
+	visible := make([]visibleMaintenanceTask, 0, min(len(jobs), 50)+1)
 	m.mu.Lock()
 	restoreActive := m.restoreActive
 	m.mu.Unlock()
@@ -126,12 +131,15 @@ func (m *maintenance) visibleTasks(jobs []maintenanceJob) []maintenanceJob {
 			if err != nil {
 				detail = "无法读取待恢复的还原记录。请查看设备日志。"
 			}
-			visible = append(visible, maintenanceJob{ID: pendingID, Kind: "restore", State: "recovery-pending", Detail: detail})
+			visible = append(visible, visibleMaintenanceTask{maintenanceJob: maintenanceJob{
+				ID: pendingID, Kind: "restore", State: "recovery-pending", Detail: detail,
+			}})
 		}
 	}
 	for i, job := range jobs {
-		if job.ID != pendingID && (i < 50 || hasRestoreCopies(job) || isStagedUpload(job)) {
-			visible = append(visible, job)
+		if job.ID != pendingID && (i < 50 || m.hasRestoreOutput(job) || isStagedUpload(job)) {
+			visible = append(visible, visibleMaintenanceTask{maintenanceJob: job,
+				RecoveredFiles: len(m.restoreOutput(job, recoveredKind)) > 0})
 		}
 	}
 	return visible

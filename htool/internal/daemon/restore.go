@@ -480,9 +480,6 @@ func restoreArchive(ctx context.Context, stateDir, id string, file *os.File, pla
 	if err := maintenancePathMount(recovered, mounts); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(recovered, 0700); err != nil {
-		return nil, err
-	}
 	tx := restoreTransaction{ID: id}
 	if err := saveTransaction(txPath, tx); err != nil {
 		return nil, err
@@ -501,6 +498,7 @@ func restoreArchive(ctx context.Context, stateDir, id string, file *os.File, pla
 	used := make(map[string]bool)
 	allocated := make(map[uint64]uint64)
 	var selectedSources []backupSource
+	recoveryDirReady := false
 	for _, option := range plan.Options {
 		if !selected[option.ID] {
 			continue
@@ -517,6 +515,21 @@ func restoreArchive(ctx context.Context, stateDir, id string, file *os.File, pla
 				return nil, fmt.Errorf("%s: 目标已有数据", option.Name)
 			}
 		case "recover-files":
+			if !recoveryDirReady {
+				if err := os.MkdirAll(recovered, 0700); err != nil {
+					return nil, err
+				}
+				if !realDirectory(recovered) {
+					return nil, errors.New("还原取回目录不安全")
+				}
+				if err := syncDirectory(filepath.Dir(recovered)); err != nil {
+					return nil, err
+				}
+				if err := syncDirectory(stateDir); err != nil {
+					return nil, err
+				}
+				recoveryDirReady = true
+			}
 			target = filepath.Join(recovered, option.ID)
 		case "create-volume":
 			exists, err := volumeExists(ctx, option.Name)

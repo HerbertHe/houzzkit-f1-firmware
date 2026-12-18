@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -47,10 +48,20 @@ func TestRestoreCopyMountRejectsDirectAndAliasMounts(t *testing.T) {
 	if err := restoreCopyMount(copyPath, []resetMount{base}); err != nil {
 		t.Fatalf("unmounted old copy rejected: %v", err)
 	}
-	for _, mount := range []resetMount{alias, nested} {
+	parentAlias := resetMount{Target: "/mnt/shared", Source: "/dev/mmcblk0p7[/deployments/9/srv]",
+		Fstype: "ext4", FSRoot: "/deployments/9/srv"}
+	for _, mount := range []resetMount{alias, nested, parentAlias} {
 		if err := restoreCopyMount(copyPath, []resetMount{base, mount}); err == nil {
 			t.Fatalf("accepted a copy referenced by %s", mount.Target)
 		}
+	}
+	physicalRoot := resetMount{Target: "/run/houzzkit/sysroot", Source: base.Source, Fstype: base.Fstype, FSRoot: "/"}
+	if err := restoreCopyMount(copyPath, []resetMount{base, physicalRoot}); err != nil {
+		t.Fatalf("firmware's underlying filesystem mount should not block cleanup: %v", err)
+	}
+	physicalRoot.Target = "/mnt/shared-emmc"
+	if err := restoreCopyMount(copyPath, []resetMount{base, physicalRoot}); err == nil {
+		t.Fatal("accepted an external alias to the physical filesystem")
 	}
 	alias.Source = "/dev/mmcblk0p8[/deployments/9/srv/.htool-old-example/subdir]"
 	if err := restoreCopyMount(copyPath, []resetMount{base, alias}); err != nil {
@@ -114,6 +125,10 @@ func TestRestoreCleanupProtectsDormantComposeReferences(t *testing.T) {
 	if err := check(); err == nil {
 		t.Fatal("a discovered symlinked project did not protect its old data")
 	}
+	write(linkedFile, "volumes:\n  data:\n    driver: local\n    driver_opts:\n      type: none\n      o: bind\n      device: "+root+"\n")
+	if err := check(); err == nil {
+		t.Fatal("a local volume binding the parent did not protect the old data")
+	}
 	write(linkedFile, "services:\n  app:\n    volumes:\n      - ${DATA_PATH}:/data\n")
 	if err := check(); err == nil {
 		t.Fatal("an unresolved bind source allowed cleanup")
@@ -139,5 +154,120 @@ func TestDormantComposeRetainsOnlyCopyInOldDeployment(t *testing.T) {
 	}
 	if got := retainedComposeSource("/opt/missing", "", true, true, []string{root}); got != "" {
 		t.Fatalf("missing source that also does not exist in old deployment blocked cleanup: %q", got)
+	}
+}
+
+func TestRecoveredCleanupTracksOnlyTaskOutputs(t *testing.T) {
+	m, err := newMaintenance(filepath.Join(t.TempDir(), "maintenance"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "10000000000000000000000000000000"
+	parent := filepath.Join(m.dir, recoveredKind, id)
+	recovered := filepath.Join(parent, "archive-item")
+	old := filepath.Join(m.dir, ".htool-old-"+id+"-old")
+	job := maintenanceJob{ID: id, Kind: "restore", State: "complete", Paths: map[string]string{
+		"old": old, "archive-item": recovered, "wrong-name": recovered,
+		"outside": filepath.Join(m.dir, "outside"), "../escape": filepath.Join(parent, "../escape"),
+	}}
+	files := m.restoreOutput(job, recoveredKind)
+	previous := m.restoreOutput(job, oldRestoreKind)
+	if len(files) != 1 || files["archive-item"] != recovered || len(previous) != 1 || previous["old"] != old {
+		t.Fatalf("incorrect cleanup scope: files=%+v old=%+v", files, previous)
+	}
+	rows := m.visibleTasks([]maintenanceJob{job})
+	if len(rows) != 1 || !rows[0].RecoveredFiles {
+		t.Fatalf("recovered output is missing from tasks: %+v", rows)
+	}
+}
+
+func TestReconcileRecoveredFilesWaitsForRestoreAndPreservesOrphan(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := newMaintenance(filepath.Join(root, "maintenance"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "10000000000000000000000000000000"
+	parent := filepath.Join(m.dir, recoveredKind, id)
+	data := filepath.Join(parent, "volume-data")
+	if err := os.MkdirAll(data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(data, filepath.Join(parent, "linked-data")); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveTransaction(m.restoreJournal(), restoreTransaction{ID: id}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.recoverJobs(); err != nil {
+		t.Fatal(err)
+	}
+	if jobs, err := m.jobs(); err != nil || len(jobs) != 0 {
+		t.Fatalf("published data from a pending restore: %+v (%v)", jobs, err)
+	}
+	if err := os.Remove(m.restoreJournal()); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.recoverJobs(); err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := m.jobs()
+	if err != nil || len(jobs) != 1 || jobs[0].Paths["volume-data"] != data || len(jobs[0].Paths) != 1 {
+		t.Fatalf("failed to rediscover the orphan directory: %+v (%v)", jobs, err)
+	}
+	if err := m.recoverJobs(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := m.jobs()
+	if err != nil || len(again) != 1 || !again[0].Updated.Equal(jobs[0].Updated) {
+		t.Fatalf("reconciliation was not idempotent: %+v (%v)", again, err)
+	}
+}
+
+func TestBackupReportsDataAndAliasesSeparately(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := filepath.Join(root, "userdata", "srv")
+	project := filepath.Join(tree, "project")
+	outside := filepath.Join(root, "outside")
+	for _, path := range []string{project, outside} {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, target := range map[string]string{"absolute": project, "relative": "project", "escape": outside} {
+		if err := os.Symlink(target, filepath.Join(tree, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fifo := filepath.Join(tree, "fifo")
+	if err := syscall.Mkfifo(fifo, 0600); err != nil {
+		t.Fatal(err)
+	}
+	sources := []backupSource{pathSource("srv", "business files", tree)}
+	for _, tc := range []struct {
+		path, resolved string
+		covered, alias bool
+	}{
+		{project, project, true, true},
+		{filepath.Join(root, "external-alias"), project, true, false},
+		{filepath.Join(tree, "absolute"), project, true, false},
+		{filepath.Join(tree, "relative"), project, true, true},
+		{filepath.Join(tree, "escape"), outside, false, false},
+		{fifo, fifo, false, false},
+	} {
+		covered, alias := backupDockerPathCoverage(tc.path, tc.resolved, sources)
+		if covered != tc.covered || alias != tc.alias {
+			t.Errorf("coverage of %q is (%t, %t), want (%t, %t)", tc.path, covered, alias, tc.covered, tc.alias)
+		}
+	}
+	sources[0].Status = "unavailable"
+	if covered, _ := backupDockerPathCoverage(project, project, sources); covered {
+		t.Fatal("unavailable source reported as included")
 	}
 }

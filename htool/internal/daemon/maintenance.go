@@ -148,7 +148,19 @@ func (m *maintenance) recoverJobs() error {
 	if err != nil {
 		return err
 	}
-	tx, _ := readTransaction(m.restoreJournal())
+	tx, err := readTransaction(m.restoreJournal())
+	if errors.Is(err, os.ErrNotExist) {
+		changed, err := m.reconcileRecoveredFiles(jobs)
+		if err != nil {
+			return err
+		}
+		if changed {
+			jobs, err = m.jobs()
+			if err != nil {
+				return err
+			}
+		}
+	}
 	for i, job := range jobs {
 		if uploads[job.ID] || job.Kind == "restore" && job.ID == tx.ID {
 			continue
@@ -187,7 +199,7 @@ func (m *maintenance) recoverJobs() error {
 				return err
 			}
 		default:
-			if i >= 50 && time.Since(job.Updated) > 24*time.Hour && !hasRestoreCopies(job) {
+			if i >= 50 && time.Since(job.Updated) > 24*time.Hour && !m.hasRestoreOutput(job) {
 				if job.Kind == "upload" {
 					archive := filepath.Join(m.dir, "uploads", job.ID+".tar.gz")
 					if err := os.Remove(archive); err != nil && !errors.Is(err, os.ErrNotExist) {

@@ -725,22 +725,25 @@ function authorizeMaintenance(description) {
       return true;
     }
 
-    async function clearRestoreCopies(id) {
-      const query = encodeURIComponent(id);
+    async function clearRestoreCopies(id, kind = "restore") {
+      const query = encodeURIComponent(id) + "&kind=" + encodeURIComponent(kind);
       const plan = await request("/api/v1/storage/cleanup-preview?id=" + query);
       const paths = plan.copies.map((copy) => copy.path);
-      const note = paths.length ? "确认当前数据可用后，永久清理以下旧副本：" + paths.join("、") :
-        "旧副本已不在设备上。确认移除任务中的旧副本记录。";
+      const recovered = kind === "recovered";
+      const note = paths.length ? (recovered ? "确认取回文件已转存或导入后，永久删除：" :
+        "确认当前数据可用后，永久清理以下旧副本：") + paths.join("、") :
+        "这些文件已不在设备上。确认移除任务中的对应记录。";
       const warning = plan.pausesDocker ? " 清理期间会暂时停止 Docker，完成后恢复原先运行的容器。" : "";
       const secret = await authorizeMaintenance(note + warning);
       if (!secret) return false;
       const result = await request("/api/v1/storage/cleanup?id=" + query + "&key=" + encodeURIComponent(plan.confirmation),
         {method:"POST", headers:{"X-Htool-Password": encodeURIComponent(secret)}});
-      status.textContent = "已清理 " + result.removed + " 个还原旧副本。";
+      status.textContent = "已清理 " + result.removed + (recovered ? " 个取回目录。" : " 个还原旧副本。");
       return true;
     }
 
-    const cleanupActions = {upload: discardUpload, restore: clearRestoreCopies, logs: clearManagedLogs};
+    const cleanupActions = {upload: discardUpload, restore: (id) => clearRestoreCopies(id),
+      recovered: (id) => clearRestoreCopies(id, "recovered"), logs: clearManagedLogs};
     const cleanupDestinations = {
       "ota-stage": ["/firmware#ota-discard", "查看 OTA 暂存"],
       "ota-repair": ["/firmware#ota-compatibility", "查看修复计划"],
@@ -790,7 +793,8 @@ function authorizeMaintenance(description) {
           const action = document.createElement("button");
           action.type = "button";
           action.className = "action-button";
-          action.textContent = item.kind === "restore" ? "预览旧副本" : "预览清理";
+          action.textContent = item.kind === "restore" ? "预览旧副本" :
+            item.kind === "recovered" ? "预览取回文件" : "预览清理";
           action.addEventListener("click", async () => {
             if (cleanupWorking || cleanupLoading) return;
             cleanupWorking = true;
@@ -913,6 +917,17 @@ function authorizeMaintenance(description) {
           clean.addEventListener("click", async () => {
             try {
               if (await clearRestoreCopies(task.id)) await refreshTasks();
+            } catch (error) { status.textContent = error.message; }
+          });
+          row.append(" ", clean);
+        }
+        if (task.recoveredFiles) {
+          const clean = document.createElement("button");
+          clean.type = "button";
+          clean.textContent = "清理取回文件";
+          clean.addEventListener("click", async () => {
+            try {
+              if (await clearRestoreCopies(task.id, "recovered")) await refreshTasks();
             } catch (error) { status.textContent = error.message; }
           });
           row.append(" ", clean);

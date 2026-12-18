@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -10,18 +9,6 @@ import (
 	"slices"
 	"strings"
 )
-
-type otaContainer struct {
-	Name   string
-	State  struct{ Running bool }
-	Mounts []struct {
-		Type, Source string
-		RW           bool
-	}
-	Config struct {
-		Labels map[string]string
-	}
-}
 
 func checkDockerOTAMounts(ctx context.Context) error {
 	return checkDockerOTAReferences(ctx, false, nil)
@@ -93,48 +80,33 @@ func inspectDockerOTAMounts(ctx context.Context, projects, dockerRunning bool, e
 			return errors.New("Docker 未运行，已盘点本机项目文件，容器与卷暂无法核对")
 		}
 	}
-	result, err := docker(ctx, "ps", "-aq")
-	if err != nil {
-		return errors.New("OTA 无法列出容器")
-	}
-	ids := strings.Fields(string(result))
-	for start := 0; start < len(ids); start += 64 {
-		batch := ids[start:min(start+64, len(ids))]
-		data, err := docker(ctx, append([]string{"inspect", "--type", "container"}, batch...)...)
-		var containers []otaContainer
-		if err != nil || json.Unmarshal(data, &containers) != nil || len(containers) != len(batch) {
-			return errors.New("OTA 无法核对全部容器的挂载和 Compose 部署文件")
+	if err := scanDockerContainers(ctx, func(container dockerContainer) {
+		name := "容器 " + strings.TrimPrefix(container.Name, "/")
+		if projects {
+			state := "stopped"
+			if container.State.Running {
+				state = "running"
+			}
+			emit(otaDockerData{Name: name, State: state})
 		}
-		for _, container := range containers {
-			name := "容器 " + strings.TrimPrefix(container.Name, "/")
-			if projects {
-				state := "stopped"
-				if container.State.Running {
-					state = "running"
-				}
-				emit(otaDockerData{Name: name, State: state})
-			}
-			for _, mount := range container.Mounts {
-				if mount.Type == "bind" {
-					check(name, mount.Source, mount.RW, true)
-				}
-			}
-			label := container.Config.Labels["com.docker.compose.project.config_files"]
-			directory := container.Config.Labels["com.docker.compose.project.working_dir"]
-			if directory != "" {
-				check(name+" 的 Compose 工作目录", directory, true, false)
-			}
-			for _, file := range strings.Split(label, ",") {
-				if file = strings.TrimSpace(file); file == "" || file == "-" {
-					continue
-				}
-				if scanner != nil {
-					scanner.scan(name, file, directory)
-				} else {
-					check(name+" 的 Compose 文件", file, true, false)
-				}
+		for _, mount := range container.Mounts {
+			if mount.Type == "bind" {
+				check(name, mount.Source, mount.RW, true)
 			}
 		}
+		directory := container.Config.Labels["com.docker.compose.project.working_dir"]
+		if directory != "" {
+			check(name+" 的 Compose 工作目录", directory, true, false)
+		}
+		for _, file := range container.composeFiles() {
+			if scanner != nil {
+				scanner.scan(name, file, directory)
+			} else {
+				check(name+" 的 Compose 文件", file, true, false)
+			}
+		}
+	}); err != nil {
+		return err
 	}
 	volumes, err := localVolumes(ctx)
 	if err != nil {
@@ -161,7 +133,7 @@ func inspectDockerOTAMounts(ctx context.Context, projects, dockerRunning bool, e
 }
 
 func isOTAManagedPath(path string, userdata resetMount, mounts []resetMount, ssdMounts ...resetMount) bool {
-	resolved, err := filepath.EvalSymlinks(path)
+	resolved, err := resolveDockerHostPath(path)
 	if err != nil {
 		return false
 	}
@@ -173,15 +145,10 @@ func verifyOTADockerPath(path string, writable, runtimeFiles bool, userdata rese
 	if !rooted(path) {
 		return errors.New("宿主路径不明确")
 	}
-	if runtimeFiles {
-		if !writable && (path == "/etc/localtime" || path == "/etc/timezone") {
-			return nil
-		}
-		if path == "/run/docker.sock" || path == "/var/run/docker.sock" {
-			return nil
-		}
+	if runtimeFiles && fixedDockerRuntimePath(path, writable) {
+		return nil
 	}
-	resolved, err := filepath.EvalSymlinks(path)
+	resolved, err := resolveDockerHostPath(path)
 	if err != nil {
 		return errors.New("无法定位宿主路径")
 	}
@@ -189,28 +156,10 @@ func verifyOTADockerPath(path string, writable, runtimeFiles bool, userdata rese
 	if otaProtectedMount(resolved, mount, userdata, ssdMounts) {
 		return nil
 	}
-	if runtimeFiles && (mount.Fstype == "devtmpfs" && mountedUnder(resolved, "/dev") ||
-		!writable && (mount.Fstype == "sysfs" || mount.Fstype == "proc") ||
-		isOTAReadOnlyHostRuntimeDir(path, resolved, writable, mount)) {
+	if runtimeFiles && dockerRuntimeMount(path, resolved, writable, mount) {
 		return nil
 	}
 	return errors.New("该路径未位于受保护的 userdata，在线升级前请迁移数据并更新容器配置")
-}
-
-// D-Bus and udev recreate these endpoints under /run on each boot. Keep the
-// exception limited to the supported read-only binds, even if /run is tmpfs.
-func isOTAReadOnlyHostRuntimeDir(path, resolved string, writable bool, mount resetMount) bool {
-	if writable || mount.Target != "/run" || mount.Fstype != "tmpfs" {
-		return false
-	}
-	switch path {
-	case "/run/dbus", "/var/run/dbus":
-		return resolved == "/run/dbus"
-	case "/run/udev", "/var/run/udev":
-		return resolved == "/run/udev"
-	default:
-		return false
-	}
 }
 
 func otaProtectedMount(path string, mount, userdata resetMount, ssd []resetMount) bool {

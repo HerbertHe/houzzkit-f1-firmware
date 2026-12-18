@@ -260,7 +260,7 @@ func backupInventory(ctx context.Context, profile string) (portable.Manifest, []
 		}
 	}
 	if dockerReady {
-		sources = append(sources, dockerBackupGaps(ctx, sources)...)
+		sources = append(sources, dockerBackupGaps(ctx, sources, mounts)...)
 	}
 	for _, s := range sources {
 		m.Items = append(m.Items, s.Item)
@@ -270,69 +270,127 @@ func backupInventory(ctx context.Context, profile string) (portable.Manifest, []
 
 // Record user data outside the supported trees so a valid archive is not
 // mistaken for a complete copy of a container with arbitrary bind mounts.
-func dockerBackupGaps(ctx context.Context, sources []backupSource) []backupSource {
-	list, err := docker(ctx, "ps", "-aq")
-	if err != nil {
-		item := payloadSource("docker-binds", "Docker 挂载盘点", nil)
-		item.Status, item.Note = "unavailable", "无法盘点容器绑定目录"
-		return []backupSource{item}
-	}
+func dockerBackupGaps(ctx context.Context, sources []backupSource, mounts []resetMount) []backupSource {
 	var missing []backupSource
 	seen := make(map[string]bool)
-	inspect := func(format string, ids []string) ([]byte, error) {
-		return docker(ctx, append([]string{"inspect", "--format", format}, ids...)...)
+	add := func(kind, name, detail string) {
+		item := payloadSource(kind, name, nil)
+		if seen[item.ID] {
+			return
+		}
+		seen[item.ID] = true
+		item.Status, item.Note = "unavailable", detail
+		missing = append(missing, item)
 	}
-	check := func(name, kind string) {
-		if !rooted(name) || seen[name] {
+	check := func(path, kind string, writable, bind bool) {
+		if bind && fixedDockerRuntimePath(path, writable) {
 			return
 		}
-		seen[name] = true
-		if name == "/etc/localtime" || name == "/etc/timezone" || name == "/run/docker.sock" ||
-			name == "/var/run/docker.sock" || strings.HasPrefix(name, "/dev/") ||
-			strings.HasPrefix(name, "/proc/") || strings.HasPrefix(name, "/sys/") {
-			return
-		}
-		for _, item := range sources {
-			if item.Status == "ready" && item.path != "" && (name == item.path || strings.HasPrefix(name, item.path+"/")) {
+		resolved, err := resolveDockerHostPath(path)
+		if err == nil {
+			if bind && dockerRuntimeMount(path, resolved, writable, coveringMount(resolved, mounts)) {
+				return
+			}
+			if covered, aliasPreserved := backupDockerPathCoverage(hostDataPath(path), resolved, sources); covered {
+				if !aliasPreserved {
+					add(kind, path, "链接指向的数据会归档，部署使用的链接需单独记录或重建")
+				}
 				return
 			}
 		}
-		item := payloadSource(kind, name, nil)
-		item.Status, item.Note = "unavailable", "该宿主路径未纳入自动归档，请单独导出"
-		missing = append(missing, item)
+		add(kind, path, "该宿主路径未纳入自动归档，请单独导出")
 	}
-	ids := strings.Fields(string(list))
-	for start := 0; start < len(ids); start += 64 {
-		batch := ids[start:min(start+64, len(ids))]
-		mounts, mountErr := inspect("{{json .Mounts}}", batch)
-		projects, projectErr := inspect("{{json (index .Config.Labels \"com.docker.compose.project.config_files\")}}", batch)
-		if mountErr != nil || projectErr != nil {
-			item := payloadSource("docker-binds", "Docker 挂载盘点", nil)
-			item.Status, item.Note = "unavailable", "部分容器信息无法读取"
-			return append(missing, item)
+	projects := newOTAComposeScan(ctx, func(_ string, path string, writable, bind bool) bool {
+		check(path, "docker-projects", writable, bind)
+		// A project file outside the archive can still point to other data.
+		return true
+	}, func(item otaDockerData) {
+		name := item.Name
+		if item.Path != "" {
+			name += "（" + item.Path + "）"
 		}
-		for _, line := range strings.Split(string(mounts), "\n") {
-			var inspected []struct{ Type, Source string }
-			if json.Unmarshal([]byte(line), &inspected) != nil {
-				continue
-			}
-			for _, mount := range inspected {
-				if mount.Type == "bind" {
-					check(mount.Source, "docker-binds")
-				}
+		add("docker-projects", name, item.Detail)
+	})
+	if err := scanDockerContainers(ctx, func(container dockerContainer) {
+		for _, mount := range container.Mounts {
+			if mount.Type == "bind" {
+				check(mount.Source, "docker-binds", mount.RW, true)
 			}
 		}
-		for _, line := range strings.Split(string(projects), "\n") {
-			var names string
-			if json.Unmarshal([]byte(line), &names) != nil {
-				continue
-			}
-			for _, name := range strings.Split(names, ",") {
-				check(strings.TrimSpace(name), "docker-projects")
-			}
+		base := container.Config.Labels["com.docker.compose.project.working_dir"]
+		for _, name := range container.composeFiles() {
+			projects.scan("Compose 项目 "+strings.TrimPrefix(container.Name, "/"), name, base)
 		}
+	}); err != nil {
+		add("docker-binds", "Docker 挂载盘点", err.Error())
+	}
+	projects.scanDefaultProjects()
+	if ctx.Err() != nil {
+		add("docker-projects", "Compose 项目盘点", "盘点未完成，请核对项目依赖")
 	}
 	return missing
+}
+
+func backupDockerPathCoverage(path, resolved string, sources []backupSource) (covered, aliasPreserved bool) {
+	info, err := os.Stat(resolved)
+	if err != nil || !info.IsDir() && !info.Mode().IsRegular() {
+		return false, false
+	}
+	for _, item := range sources {
+		// Ready directory sources were already checked for independent mounts.
+		if item.Status != "ready" || item.path == "" || !mountedUnder(resolved, item.path) {
+			continue
+		}
+		covered = true
+		if path == resolved || backupKeepsLocalAlias(item.path, path, resolved) {
+			return true, true
+		}
+	}
+	return covered, false
+}
+
+func backupKeepsLocalAlias(root, path, resolved string) bool {
+	if !mountedUnder(path, root) {
+		return false
+	}
+	// Follow only links that the archive can recreate. EvalSymlinks alone
+	// also follows absolute and escaping links, which copySource skips.
+	for links := 0; links < 40; links++ {
+		if path == resolved {
+			return true
+		}
+		relative := strings.TrimPrefix(path, root+"/")
+		parts := strings.Split(relative, "/")
+		current := root
+		found := false
+		for i, part := range parts {
+			current = filepath.Join(current, part)
+			info, err := os.Lstat(current)
+			if err != nil {
+				return false
+			}
+			if info.Mode()&os.ModeSymlink == 0 {
+				continue
+			}
+			link, err := os.Readlink(current)
+			target, allowed := backupLinkTarget(strings.Join(parts[:i+1], "/"), link)
+			if err != nil || !allowed {
+				return false
+			}
+			path = filepath.Join(root, target, filepath.Join(parts[i+1:]...))
+			found = true
+			break
+		}
+		if !found {
+			return false
+		}
+	}
+	return false
+}
+
+func backupLinkTarget(name, link string) (string, bool) {
+	target := filepath.Clean(filepath.Join(filepath.Dir(name), link))
+	return target, !filepath.IsAbs(link) && target != ".." && !strings.HasPrefix(target, "../")
 }
 
 func readDirectoryMetadata(path string) (*portable.DirectoryMetadata, error) {
@@ -407,8 +465,7 @@ func copySource(ctx context.Context, archive *portable.Writer, source backupSour
 			if err != nil {
 				return err
 			}
-			target := filepath.Clean(filepath.Join(filepath.Dir(name), link))
-			if filepath.IsAbs(link) || target == ".." || strings.HasPrefix(target, "../") {
+			if _, allowed := backupLinkTarget(name, link); !allowed {
 				archive.Warn(source.ID, "已跳过指向本数据目录之外的符号链接或特殊文件")
 				return nil
 			}

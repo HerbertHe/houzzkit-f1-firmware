@@ -24,6 +24,11 @@ const MaxBytes = int64(64) << 30
 
 var itemID = regexp.MustCompile("^[a-z][a-z0-9-]{0,79}$")
 
+// ValidItemID reports whether id is safe as an archive item directory name.
+func ValidItemID(id string) bool {
+	return itemID.MatchString(id)
+}
+
 type DirectoryMetadata struct {
 	UID, GID int
 	Mode     int64
@@ -93,7 +98,7 @@ func validManifest(m Manifest) error {
 	}
 	seen := make(map[string]bool)
 	for _, i := range m.Items {
-		if !itemID.MatchString(i.ID) || seen[i.ID] || i.Kind == "" ||
+		if !ValidItemID(i.ID) || seen[i.ID] || i.Kind == "" ||
 			(i.Status != "ready" && i.Status != "skipped" && i.Status != "unavailable") {
 			return errors.New("invalid backup item")
 		}

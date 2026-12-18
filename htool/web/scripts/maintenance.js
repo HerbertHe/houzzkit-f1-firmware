@@ -584,7 +584,7 @@ function authorizeMaintenance(description) {
     });
 
     handle("backup-download", () => download("/api/v1/storage/export?profile=" + profile(),
-      byId("backup-profile").value === "full" ? "完整备份可能暂时停止业务容器。下载完成后请在电脑核验。" : "生成并下载当前配置备份。采集 1Panel 数据库时会短暂停止面板。"));
+      byId("backup-profile").value === "full" ? "完整备份会暂停运行中的 Docker 和相关服务。下载完成后请在电脑核验。" : "导出配置期间会暂停运行中的 Docker 和相关面板服务。"));
 
     async function showPlan(id) {
       const plan = await request("/api/v1/storage/plan?id=" + encodeURIComponent(id));

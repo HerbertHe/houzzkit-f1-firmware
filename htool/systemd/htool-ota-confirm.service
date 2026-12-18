@@ -1,7 +1,7 @@
 [Unit]
 Description=Confirm Houzzkit OTA boot
 RequiresMountsFor=/userdata
-After=htool-userdata-identity.service htool-maintenance.service ssh.service htoold.service docker.service containerd.service
+After=htool-userdata-identity.service ssh.service htoold.service
 
 [Service]
 Type=oneshot

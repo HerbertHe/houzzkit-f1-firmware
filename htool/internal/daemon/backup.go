@@ -660,17 +660,11 @@ func pauseApplications(ctx context.Context, stateDir string, sources []backupSou
 		}
 	}
 	if pausePanel {
-		output, err := exec.CommandContext(ctx, "/usr/bin/systemctl", "list-units", "--type=service", "--state=running",
-			"--plain", "--no-legend", "1panel*.service").Output()
+		units, err := runningBackupPanelUnits(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("无法确认运行中的 1Panel 服务：%w", err)
+			return nil, err
 		}
-		for _, line := range strings.Split(string(output), "\n") {
-			fields := strings.Fields(line)
-			if len(fields) > 0 && strings.HasPrefix(fields[0], "1panel") && strings.HasSuffix(fields[0], ".service") {
-				state.Units = append(state.Units, fields[0])
-			}
-		}
+		state.Units = units
 	}
 
 	if len(state.Containers)+len(state.Units) == 0 {
@@ -810,39 +804,162 @@ func containerListed(ids []string, id string) bool {
 	return false
 }
 
-func writeBackup(ctx context.Context, stateDir string, dst io.Writer, m portable.Manifest, sources []backupSource) (partial bool, archiveErr, resumeErr error) {
-	if m.Kind == "backup" {
-		resume, err := pauseApplications(ctx, stateDir, sources)
-		if err != nil {
-			return false, err, nil
+func runningBackupPanelUnits(ctx context.Context) ([]string, error) {
+	output, err := exec.CommandContext(ctx, "/usr/bin/systemctl", "list-units", "--type=service", "--state=running",
+		"--plain", "--no-legend", "1panel*.service").Output()
+	if err != nil {
+		return nil, fmt.Errorf("无法确认运行中的 1Panel 服务：%w", err)
+	}
+	var units []string
+	for _, line := range strings.Split(string(output), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 0 && strings.HasPrefix(fields[0], "1panel") && strings.HasSuffix(fields[0], ".service") {
+			units = append(units, fields[0])
 		}
-		defer func() { resumeErr = resume() }()
+	}
+	return units, nil
+}
+
+func prepareBackupDocker(ctx context.Context, stateDir string) (*otarecovery.DockerReferences, error) {
+	if backupSSDStoreUnavailable() != nil {
+		return nil, nil
+	}
+	if err := resumeApplications(stateDir); err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat("/run/docker.sock"); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	snapshot, err := otarecovery.ReadDockerBackupSnapshot(ctx)
+	return &snapshot, err
+}
+
+func writeBackup(ctx context.Context, stateDir string, dst io.Writer, m portable.Manifest, sources []backupSource, snapshot *otarecovery.DockerReferences) (partial bool, archiveErr, resumeErr error) {
+	if m.Kind != "backup" {
+		partial, archiveErr = writeBackupArchive(ctx, dst, m, sources)
+		return
+	}
+	copyData := func() error {
+		partial, archiveErr = writeBackupArchive(ctx, dst, m, sources)
+		return archiveErr
+	}
+	if snapshot != nil {
+		var units []string
+		for _, source := range sources {
+			if source.Status == "ready" && strings.HasPrefix(source.Kind, "panel-") {
+				units, archiveErr = runningBackupPanelUnits(ctx)
+				if archiveErr != nil {
+					return
+				}
+				break
+			}
+		}
+		completed := false
+		err := otarecovery.WithDockerAndUnitsStopped(ctx, stateDir, *snapshot, units, func() error {
+			err := copyData()
+			completed = err == nil
+			return err
+		})
+		if completed {
+			resumeErr = err
+		} else {
+			archiveErr = err
+		}
+		return
+	}
+	// No online daemon was available during the inventory. Fence Docker
+	// startup and refuse to copy if a daemon appeared in the meantime.
+	if err := otarecovery.CheckDockerStartGuard(ctx); err != nil {
+		return false, err, nil
+	}
+	guard, err := otarecovery.LockDockerCleanup(syscall.LOCK_EX)
+	if err != nil {
+		return false, err, nil
+	}
+	defer guard.Close()
+	if err := otarecovery.CheckDockerOffline(ctx); err != nil {
+		return false, err, nil
+	}
+	resume, err := pauseOfflineBackupPanel(ctx, stateDir, sources)
+	if err != nil {
+		guard.Close()
+		if resume != nil {
+			return false, err, resume()
+		}
+		return false, err, nil
+	}
+	defer func() {
+		guard.Close()
+		resumeErr = resume()
+	}()
+	_ = copyData()
+	return
+}
+
+func pauseOfflineBackupPanel(ctx context.Context, stateDir string, sources []backupSource) (func() error, error) {
+	resume := func() error { return resumeApplications(stateDir) }
+	// Do not overwrite a Docker recovery record while its daemon is offline.
+	if resetPending(filepath.Join(stateDir, otarecovery.PausedRuntimeName)) {
+		return nil, errors.New("先完成上一次维护的应用恢复")
+	}
+	for _, source := range sources {
+		if source.Status != "ready" || !strings.HasPrefix(source.Kind, "panel-") {
+			continue
+		}
+		units, err := runningBackupPanelUnits(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if len(units) == 0 {
+			break
+		}
+		data, err := json.Marshal(pausedRuntime{Units: units})
+		if err != nil {
+			return nil, err
+		}
+		if err := atomicWrite(filepath.Join(stateDir, otarecovery.PausedRuntimeName), data); err != nil {
+			return nil, err
+		}
+		for _, unit := range units {
+			if err := exec.CommandContext(ctx, "/usr/bin/systemctl", "stop", unit).Run(); err != nil {
+				return resume, fmt.Errorf("无法暂停 %s：%w", unit, err)
+			}
+		}
+		return resume, nil
+	}
+	return func() error { return nil }, nil
+}
+
+func writeBackupArchive(ctx context.Context, dst io.Writer, m portable.Manifest, sources []backupSource) (bool, error) {
+	if m.Kind == "backup" {
 		mounts, err := readResetMounts(ctx)
 		if err != nil {
-			return false, err, nil
+			return false, err
 		}
 		for i, source := range sources {
 			if source.Status == "ready" && source.path != "" {
 				mountID, err := backupStorageMount(ctx, source.path, mounts, source.Kind)
 				if err != nil {
-					return false, fmt.Errorf("%s: %w", source.Name, err), nil
+					return false, fmt.Errorf("%s: %w", source.Name, err)
 				}
 				sources[i].ssdMountID = mountID
 				metadata, err := backupSourceMetadata(sources[i])
 				if err != nil {
-					return false, fmt.Errorf("%s: %w", source.Name, err), nil
+					return false, fmt.Errorf("%s: %w", source.Name, err)
 				}
 				sources[i].Root = metadata
 			}
 		}
 		m, err = backupManifestForSources(m, sources)
 		if err != nil {
-			return false, err, nil
+			return false, err
 		}
 	}
 	writer, err := portable.NewWriter(dst, m)
 	if err != nil {
-		return false, err, nil
+		return false, err
 	}
 	for _, source := range sources {
 		if source.Status == "ready" {
@@ -850,11 +967,11 @@ func writeBackup(ctx context.Context, stateDir string, dst io.Writer, m portable
 				writer.Warn(source.ID, source.warn)
 			}
 			if err := copySource(ctx, writer, source); err != nil {
-				return false, fmt.Errorf("%s: %w", source.Kind, err), nil
+				return false, fmt.Errorf("%s: %w", source.Kind, err)
 			}
 		}
 	}
-	return writer.HasIssues(), writer.Close(), nil
+	return writer.HasIssues(), writer.Close()
 }
 
 func backupSourceMetadata(source backupSource) (*portable.DirectoryMetadata, error) {

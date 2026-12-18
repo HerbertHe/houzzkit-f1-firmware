@@ -29,15 +29,28 @@ func LockDockerCleanup(mode int) (*os.File, error) {
 }
 
 // ReadDockerCleanupSnapshot verifies the unit guard, then inventories the live daemon.
-func ReadDockerCleanupSnapshot(ctx context.Context) (DockerReferences, error) {
-	// Use the same start condition as trial boot. If a customized unit has
-	// removed it, do not try to exclude competing Docker clients.
+func CheckDockerStartGuard(ctx context.Context) error {
 	condition, err := exec.CommandContext(ctx, "/usr/bin/systemctl", "show", "--value", "--property=ExecCondition", "docker.service").Output()
 	if err != nil || !strings.Contains(string(condition), "/usr/local/bin/htool-ota runtime-allowed") {
-		return DockerReferences{}, errors.New("Docker 服务缺少清理期间的启动保护")
+		return errors.New("Docker 服务缺少维护期间的启动保护")
+	}
+	return nil
+}
+
+func ReadDockerCleanupSnapshot(ctx context.Context) (DockerReferences, error) {
+	return readDockerSnapshot(ctx, "check-ota-runtime-cleanup")
+}
+
+func ReadDockerBackupSnapshot(ctx context.Context) (DockerReferences, error) {
+	return readDockerSnapshot(ctx, "check-docker-backup")
+}
+
+func readDockerSnapshot(ctx context.Context, action string) (DockerReferences, error) {
+	if err := CheckDockerStartGuard(ctx); err != nil {
+		return DockerReferences{}, err
 	}
 	var snapshot DockerReferences
-	out, err := exec.CommandContext(ctx, "/usr/local/bin/htoold", "check-ota-runtime-cleanup").CombinedOutput()
+	out, err := exec.CommandContext(ctx, "/usr/local/bin/htoold", action).CombinedOutput()
 	if err != nil {
 		return snapshot, fmt.Errorf("无法核对容器引用：%s", strings.TrimSpace(string(out)))
 	}
@@ -49,7 +62,11 @@ func ReadDockerCleanupSnapshot(ctx context.Context) (DockerReferences, error) {
 
 // WithDockerStopped excludes Docker writers and rechecks the approved snapshot.
 // The caller holds the shared maintenance lock until the operation finishes.
-func WithDockerStopped(ctx context.Context, stateDir string, snapshot DockerReferences, operation func() error) (result error) {
+func WithDockerStopped(ctx context.Context, stateDir string, snapshot DockerReferences, operation func() error) error {
+	return WithDockerAndUnitsStopped(ctx, stateDir, snapshot, nil, operation)
+}
+
+func WithDockerAndUnitsStopped(ctx context.Context, stateDir string, snapshot DockerReferences, units []string, operation func() error) (result error) {
 	guard, err := LockDockerCleanup(syscall.LOCK_EX)
 	if err != nil {
 		return err
@@ -60,7 +77,7 @@ func WithDockerStopped(ctx context.Context, stateDir string, snapshot DockerRefe
 		return errors.New("先完成上一次维护的容器恢复")
 	}
 	// A running daemon with zero running containers still needs to come back.
-	if err := writeDockerResumeRecord(paused, PausedRuntime{Containers: snapshot.Containers, RestartDocker: true}); err != nil {
+	if err := writeDockerResumeRecord(paused, PausedRuntime{Containers: snapshot.Containers, Units: units, RestartDocker: true}); err != nil {
 		return err
 	}
 	defer func() {
@@ -73,31 +90,31 @@ func WithDockerStopped(ctx context.Context, stateDir string, snapshot DockerRefe
 			result = errors.Join(result, fmt.Errorf("无法排队恢复 Docker 服务：%w", err))
 		}
 	}()
+	for _, unit := range units {
+		if err := exec.CommandContext(ctx, "/usr/bin/systemctl", "stop", unit).Run(); err != nil {
+			return fmt.Errorf("无法停止 %s，数据未写入归档：%w", unit, err)
+		}
+	}
 	if err := exec.CommandContext(ctx, "/usr/bin/systemctl", "stop", "docker.socket", "docker.service").Run(); err != nil {
 		return errors.New("无法停止 Docker 和其套接字，数据继续保留")
 	}
-	for _, unit := range []string{"docker.service", "docker.socket"} {
-		out, err := exec.CommandContext(ctx, "/usr/bin/systemctl", "show", "--value", "--property=ActiveState", unit).Output()
-		if err != nil || strings.TrimSpace(string(out)) != "inactive" {
-			return errors.New("无法确认 Docker 已停写，数据继续保留")
-		}
-	}
-	// Verify that Docker's shutdown did not leave a live containerd task
-	// in a private mount namespace after the daemon and socket went away.
-	namespaces, err := exec.CommandContext(ctx, "/usr/bin/ctr", "namespaces", "list", "-q").Output()
-	if err != nil {
-		return errors.New("无法确认容器运行时已停写，数据继续保留")
-	}
-	for _, namespace := range strings.Fields(string(namespaces)) {
-		tasks, err := exec.CommandContext(ctx, "/usr/bin/ctr", "--namespace", namespace, "tasks", "list", "-q").Output()
-		if err != nil || strings.TrimSpace(string(tasks)) != "" {
-			return errors.New("仍有容器任务或无法核对任务状态，数据继续保留")
-		}
+	if err := verifyDockerStopped(ctx, dockerMaintenanceCommand, true); err != nil {
+		return err
 	}
 	if err := VerifyDockerReferences(ctx, "ota-docker-reference-digest", snapshot); err != nil {
 		return err
 	}
 	return operation()
+}
+
+func dockerMaintenanceCommand(ctx context.Context, path string, args ...string) ([]byte, error) {
+	return exec.CommandContext(ctx, path, args...).Output()
+}
+
+// CheckDockerOffline is used under the startup guard for an export that
+// inventoried no live Docker daemon. An idle containerd is harmless.
+func CheckDockerOffline(ctx context.Context) error {
+	return verifyDockerStopped(ctx, dockerMaintenanceCommand, false)
 }
 
 func writeDockerResumeRecord(path string, record PausedRuntime) error {

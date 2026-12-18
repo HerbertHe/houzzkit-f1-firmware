@@ -481,6 +481,7 @@ func (m *maintenance) download(w http.ResponseWriter, r *http.Request, kind, own
 	var job maintenanceJob
 	var manifest portable.Manifest
 	var sources []backupSource
+	var snapshot *otarecovery.DockerReferences
 	var err error
 	if kind == "backup" {
 		unlock, err := m.lockData()
@@ -491,6 +492,11 @@ func (m *maintenance) download(w http.ResponseWriter, r *http.Request, kind, own
 		defer unlock()
 		if resetPending(m.restoreJournal()) {
 			maintenanceError(w, errRestorePending)
+			return
+		}
+		snapshot, err = prepareBackupDocker(r.Context(), m.dir)
+		if err != nil {
+			maintenanceError(w, err)
 			return
 		}
 		manifest, sources, err = backupInventory(r.Context(), g.profile)
@@ -518,7 +524,7 @@ func (m *maintenance) download(w http.ResponseWriter, r *http.Request, kind, own
 	name := "htool-" + kind + "-" + time.Now().Format("2006-01-02_150405") + ".tar.gz"
 	w.Header().Set("Content-Type", "application/gzip")
 	w.Header().Set("Content-Disposition", "attachment; filename="+name)
-	partial, archiveErr, resumeErr := writeBackup(r.Context(), m.dir, w, manifest, sources)
+	partial, archiveErr, resumeErr := writeBackup(r.Context(), m.dir, w, manifest, sources, snapshot)
 	if job.ID != "" {
 		job.State, job.Detail = "complete", "设备已输出归档，请在电脑核验完整性。"
 		if partial {

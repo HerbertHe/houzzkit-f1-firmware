@@ -115,12 +115,10 @@ func watchSSDRuntime() error {
 		return err
 	}
 	if state.State != "active" {
-		if !resetPending(otaAppsSSDRecord) {
-			return nil
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 7*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		return watchOTAAppsSSD(ctx)
+		pendingRestore, err := pendingSSDRestore()
+		return errors.Join(err, reconcileOTAAppsSSD(ctx, pendingRestore))
 	}
 	unlock, err := lockSSDMount()
 	if errors.Is(err, errMaintenanceBusy) {
@@ -169,7 +167,11 @@ func watchSSDRuntime() error {
 			if !session.matches(source, sequence) {
 				return stopLostSSDRuntime(ctx)
 			}
-			return nil
+			pendingRestore, err := pendingSSDRestore()
+			if err == nil && pendingRestore {
+				return queueSSDMount(ctx)
+			}
+			return err
 		}
 	}
 	stopped, err := ssdEnginesStopped(ctx)
@@ -194,6 +196,10 @@ func watchSSDRuntime() error {
 		}
 		return err
 	}
+	return queueSSDMount(ctx)
+}
+
+func queueSSDMount(ctx context.Context) error {
 	return ssdCommand(ctx, "", "/usr/bin/systemctl", "--no-block", "start", "htool-ssd.service")
 }
 

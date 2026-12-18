@@ -126,11 +126,34 @@ func resumeOTAAppsSSD(ctx context.Context) error {
 	return exec.CommandContext(ctx, "/usr/bin/systemctl", "--no-block", "start", "containerd.service", "docker.socket", "docker.service").Run()
 }
 
-func watchOTAAppsSSD(ctx context.Context) error {
-	if ensureOTAAppsSSD(ctx) == nil {
+func reconcileOTAAppsSSD(ctx context.Context, pendingRestore bool) error {
+	registered := resetPending(otaAppsSSDRecord)
+	if !registered && !pendingRestore {
 		return nil
 	}
-	return stopLostSSDRuntime(ctx)
+	if registered && ensureOTAAppsSSD(ctx) != nil && runningServiceProcess(ctx, "docker.service", "dockerd") != "" {
+		if err := stopLostSSDRuntime(ctx); err != nil {
+			return err
+		}
+	}
+	if !pendingRestore && (runningServiceProcess(ctx, "docker.service", "dockerd") != "" ||
+		resetPending("/etc/htool/ota-runtime-hold.json")) {
+		return nil
+	}
+	binding, err := readSSDBinding(ssdBindingPath())
+	if errors.Is(err, os.ErrNotExist) || err == nil && binding.Pending {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, _, err := findBoundSSD(ctx, binding, false); err != nil {
+		if errors.Is(err, errSSDBoundPartitionMissing) {
+			return nil
+		}
+		return err
+	}
+	return queueSSDMount(ctx)
 }
 
 func isOTAAppsPath(path string) bool { return mountedUnder(filepath.Clean(path), otaAppsSSDPath) }

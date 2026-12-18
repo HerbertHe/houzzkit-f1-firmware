@@ -58,6 +58,13 @@ UNITS = {
     ),
     "/usr/lib/systemd/system/htool-ssd-watch.service": (
         "After=multi-user.target", "Before=htool-ssd.service", "ExecStart=/usr/local/bin/htoold watch-ssd-runtime",
+        "ConditionPathExists=|/userdata/.houzzkit-identity/ssd-runtime.json",
+        "ConditionPathExists=|/userdata/.houzzkit-identity/ota-apps-ssd",
+        "ConditionPathExists=|/var/lib/htool-maintenance/restore-transaction.json",
+    ),
+    "/usr/lib/systemd/system/htool-ota-confirm.service": (
+        "After=htool-userdata-identity.service ssh.service htoold.service",
+        "ExecStart=/usr/local/bin/htool-ota confirm-device",
     ),
     "/usr/lib/systemd/system/htool-ssd-resume.service": (
         "After=docker.service", "ExecStart=/usr/local/bin/htoold resume-ssd-runtime",

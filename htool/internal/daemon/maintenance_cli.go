@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/otarecovery"
 	"github.com/HerbertHe/houzzkit-f1-firmware/htool/internal/portable"
 )
 
@@ -80,6 +81,13 @@ func backupCLI(args []string) error {
 		if len(args) != 2 {
 			return errors.New("指定 full 或 config 备份范围")
 		}
+		var snapshot *otarecovery.DockerReferences
+		if args[0] == "export" {
+			snapshot, err = prepareBackupDocker(ctx, m.dir)
+			if err != nil {
+				return err
+			}
+		}
 		manifest, sources, err := backupInventory(ctx, args[1])
 		if err != nil {
 			return err
@@ -87,7 +95,7 @@ func backupCLI(args []string) error {
 		if args[0] == "inventory" {
 			return encode(manifest)
 		}
-		_, archiveErr, resumeErr := writeBackup(ctx, m.dir, os.Stdout, manifest, sources)
+		_, archiveErr, resumeErr := writeBackup(ctx, m.dir, os.Stdout, manifest, sources, snapshot)
 		if resumeErr != nil {
 			resumeErr = fmt.Errorf("恢复应用服务失败：%w", resumeErr)
 		}

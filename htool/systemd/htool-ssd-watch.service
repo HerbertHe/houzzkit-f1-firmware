@@ -1,6 +1,8 @@
 [Unit]
-Description=Pause container services if the migrated SSD is lost
-ConditionPathExists=/userdata/.houzzkit-identity/ssd-runtime.json
+Description=Reconcile optional Houzzkit SSD application storage
+ConditionPathExists=|/userdata/.houzzkit-identity/ssd-runtime.json
+ConditionPathExists=|/userdata/.houzzkit-identity/ota-apps-ssd
+ConditionPathExists=|/var/lib/htool-maintenance/restore-transaction.json
 After=multi-user.target
 Before=htool-ssd.service
 

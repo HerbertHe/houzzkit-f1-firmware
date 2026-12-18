@@ -205,7 +205,7 @@ func Run() {
 		}
 		return
 	}
-	if len(os.Args) == 2 && (os.Args[1] == "check-ota-runtime-cleanup" || os.Args[1] == "ota-docker-reference-digest" ||
+	if len(os.Args) == 2 && (os.Args[1] == "check-ota-runtime-cleanup" || os.Args[1] == "check-docker-backup" || os.Args[1] == "ota-docker-reference-digest" ||
 		os.Args[1] == "ota-docker-store-snapshot" || os.Args[1] == "ota-docker-store-digest") {
 		if os.Geteuid() != 0 {
 			log.Fatal("OTA runtime inspection requires root")

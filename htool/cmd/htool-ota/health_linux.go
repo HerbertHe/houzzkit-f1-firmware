@@ -315,29 +315,10 @@ func otaHealth(ctx context.Context) error {
 		return errors.New("OTA workbench did not report an initialized device")
 	}
 
-	// Checking configuration and mounts leaves the two production stores
-	// closed. Starting either engine here could change shared metadata.
-	for _, component := range []string{"docker", "containerd"} {
-		out, err := exec.CommandContext(ctx, "/usr/local/bin/htoold", "ssd-check-runtime", component).CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("OTA %s storage check failed: %w: %s", component, err, strings.TrimSpace(string(out)))
-		}
-	}
-	if err := exec.CommandContext(ctx, "/usr/bin/dockerd", "--validate", "--config-file=/etc/docker/daemon.json").Run(); err != nil {
-		return fmt.Errorf("OTA Docker configuration validation failed: %w", err)
-	}
-	if err := exec.CommandContext(ctx, "/usr/bin/containerd", "--root", "/userdata/containerd", "config", "dump").Run(); err != nil {
-		return fmt.Errorf("OTA containerd configuration validation failed: %w", err)
-	}
 	return nil
 }
 
 func confirmDevice() error {
-	unlock, err := lockOTAMaintenance()
-	if err != nil {
-		return err
-	}
-	defer unlock()
 	var installed fwcheck.Metadata
 	if err := readTrustedJSON(firmwareMetadata, false, &installed); err != nil {
 		return err
@@ -378,9 +359,12 @@ func confirmDevice() error {
 	if installed.Layout == otabundle.DirectoryLayout && !deferPredecessor {
 		guard, err = otarecovery.LockDockerCleanup(syscall.LOCK_EX)
 		if err != nil {
-			return err
+			// Container maintenance can block deletion, but must not undo a
+			// healthy boot. Keep the predecessor when references are uncertain.
+			deferPredecessor = true
+		} else {
+			defer guard.Close()
 		}
-		defer guard.Close()
 	}
 	if current.Phase == otarecovery.BootTrialUsed || current.Phase == otarecovery.BootRestored {
 		var task deviceTask
@@ -456,6 +440,13 @@ func confirmDevice() error {
 	if err := writeDeviceJSON(filepath.Join(provisionedOTA, "device.json"), layout); err != nil {
 		return err
 	}
+	// From here on we only handle application recovery and cleanup. The
+	// boot decision is already durable even if a restore owns this lock.
+	unlock, err := lockOTAMaintenance()
+	if err != nil {
+		return fmt.Errorf("OTA boot confirmed; application cleanup deferred: %w", err)
+	}
+	defer unlock()
 	restartRuntime := false
 	if _, err := os.Lstat(otaTask); err == nil {
 		var task deviceTask

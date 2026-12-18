@@ -171,7 +171,7 @@ func TestLogExportReportsLimitInArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	var archive bytes.Buffer
-	if partial, err, resumeErr := writeBackup(context.Background(), logs.dir, &archive, manifest, sources); !partial || err != nil || resumeErr != nil {
+	if partial, err, resumeErr := writeBackup(context.Background(), logs.dir, &archive, manifest, sources, nil); !partial || err != nil || resumeErr != nil {
 		t.Fatalf("partial %t, archive error %v, resume error %v", partial, err, resumeErr)
 	}
 	report, err := portable.Read(&archive, nil)

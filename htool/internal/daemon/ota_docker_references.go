@@ -151,17 +151,21 @@ func reportOTADockerReferences(ctx context.Context, action string) error {
 		return nil
 	}
 	paths := make(map[string]string)
-	// Automatic retirement needs the pre-upgrade paths of dormant projects
-	// too. An incomplete project scan defers retirement, never installation.
-	if err := verifyOTARuntimeReferences(ctx, automatic, func(path string) error {
-		resolved, err := filepath.EvalSymlinks(path)
-		if err != nil {
+	// Backup reports unsupported host sources separately. Those paths do not
+	// prevent fencing the daemon or exporting the covered files.
+	if action != "check-docker-backup" {
+		// Automatic retirement needs the pre-upgrade paths of dormant projects
+		// too. An incomplete project scan defers retirement, never installation.
+		if err := verifyOTARuntimeReferences(ctx, automatic, func(path string) error {
+			resolved, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				return err
+			}
+			paths[path] = resolved
+			return nil
+		}); err != nil {
 			return err
 		}
-		paths[path] = resolved
-		return nil
-	}); err != nil {
-		return err
 	}
 	snapshot := otarecovery.DockerReferences{Digest: digest, Paths: paths}
 	if automatic {
@@ -169,7 +173,7 @@ func reportOTADockerReferences(ctx context.Context, action string) error {
 	}
 	mode, err := docker(ctx, "info", "--format", "{{.LiveRestoreEnabled}} {{.Swarm.LocalNodeState}}")
 	if err != nil || strings.TrimSpace(string(mode)) != "false inactive" {
-		return errors.New("清理前需关闭 Docker live-restore 和 Swarm")
+		return errors.New("维护前需关闭 Docker live-restore 和 Swarm")
 	}
 	running, err := docker(ctx, "ps", "-q", "--no-trunc")
 	if err != nil {

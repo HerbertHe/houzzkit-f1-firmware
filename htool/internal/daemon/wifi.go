@@ -198,7 +198,8 @@ func (m *maintenance) wifi(w http.ResponseWriter, r *http.Request) {
 		}
 		_, ifaceErr := net.InterfaceByName(wifiInterface)
 		state, signal := "", ""
-		if ifaceErr == nil {
+		released := wifiReleased()
+		if ifaceErr == nil && !released {
 			state = wifiStatus(r.Context())["wpa_state"]
 			if state == "COMPLETED" {
 				raw, _ := wifiCLI(r.Context(), "signal_poll")
@@ -214,12 +215,22 @@ func (m *maintenance) wifi(w http.ResponseWriter, r *http.Request) {
 		for _, name := range []string{"eno2", "eno1", wifiInterface} {
 			links[name] = wifiAddresses(name)
 		}
-		maintenanceJSON(w, map[string]any{"available": ifaceErr == nil, "ssid": p.SSID, "paused": p.Paused, "state": state, "signal": signal, "links": links,
+		maintenanceJSON(w, map[string]any{"available": ifaceErr == nil, "released": released, "managementPending": wifiManagementPending(), "ssid": p.SSID, "paused": p.Paused, "state": state, "signal": signal, "links": links,
 			"failover": wifiProbeEnabled(), "diagnostics": readWiFiDiagnostics(), "operation": wifiOperation.Load(), "ipv4": wifiDefaultInterface(r.Context(), "4", "1.1.1.1"),
 			"ipv6": wifiDefaultInterface(r.Context(), "6", "2606:4700:4700::1111")})
 		return
 	}
 	if r.URL.Path == "/api/v1/network/scan" {
+		unlock, err := m.lockData()
+		if err != nil {
+			maintenanceError(w, err)
+			return
+		}
+		defer unlock()
+		if wifiUnavailableForSetup() {
+			maintenanceError(w, errWiFiReleased)
+			return
+		}
 		networks, err := scanWiFi(r.Context())
 		if err != nil {
 			maintenanceError(w, err)
@@ -255,6 +266,28 @@ func (m *maintenance) wifi(w http.ResponseWriter, r *http.Request) {
 		profile.ID = ""
 		m.logs.add("managed", "info", "", "已导出 Wi-Fi 配置")
 		maintenanceJSON(w, map[string]any{"version": 1, "wifi": profile, "failover": wifiProbeEnabled()})
+		return
+	}
+	if req.Action == "release-management" || req.Action == "restore-management" {
+		release := req.Action == "release-management"
+		operation := "恢复板载 Wi-Fi 管理"
+		if release {
+			operation = "临时释放板载 Wi-Fi"
+		}
+		wifiOperation.Store(operation + "中…")
+		if err := changeWiFiManagement(r, release); err != nil {
+			wifiOperation.Store(err.Error())
+			m.logs.add("managed", "warning", "", operation+"失败："+err.Error())
+			maintenanceError(w, err)
+			return
+		}
+		wifiOperation.Store("")
+		m.logs.add("audit", "info", "", operation+"完成")
+		maintenanceJSON(w, map[string]bool{"ok": true})
+		return
+	}
+	if wifiUnavailableForSetup() {
+		maintenanceError(w, errWiFiReleased)
 		return
 	}
 	if req.Action == "failover" {

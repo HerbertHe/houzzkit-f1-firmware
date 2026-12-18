@@ -131,7 +131,11 @@ func (f *wifiFailover) update(ctx context.Context) error {
 	}
 	slices.SortStableFunc(routes, func(a, b wifiRoute) int { return a.Metric - b.Metric })
 	available := make(map[string]wifiRoute)
+	released := wifiUnavailableForSetup()
 	for _, route := range routes {
+		if released && route.Device == wifiInterface {
+			continue
+		}
 		if !slices.Contains(wifiUplinks, route.Device) || slices.Contains(route.Flags, "linkdown") ||
 			slices.Contains(route.Flags, "dead") || len(wifiAddresses(route.Device)) == 0 {
 			continue
@@ -163,6 +167,9 @@ func (f *wifiFailover) update(ctx context.Context) error {
 	}
 	baseline := ""
 	for _, route := range routes {
+		if released && route.Device == wifiInterface {
+			continue
+		}
 		if route.Device == "" || slices.Contains(route.Flags, "linkdown") || slices.Contains(route.Flags, "dead") {
 			continue
 		}

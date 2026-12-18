@@ -19,12 +19,27 @@ if (window.location.pathname === "/network") {
     return body;
   }
 
+  function canRestoreManagement() {
+    return state.released || state.managementPending;
+  }
+
   function buttons() {
-    scan.disabled = busy || !state.available;
-    form.querySelector('button[type="submit"]').disabled = busy || !state.available;
-    pause.disabled = busy || !state.ssid;
-    forget.disabled = busy || !state.ssid;
-    get("failover").disabled = busy;
+    const restoring = canRestoreManagement();
+    const unavailable = busy || !state.available || restoring;
+    scan.disabled = unavailable;
+    form.querySelector('button[type="submit"]').disabled = unavailable;
+    pause.disabled = unavailable || !state.ssid;
+    forget.disabled = unavailable || !state.ssid;
+    get("failover").disabled = busy || restoring;
+    get("management").disabled = busy || !state.available || !restoring &&
+      (state.state === "COMPLETED" || (state.links?.["wl-houzzkit"] || []).length > 0);
+    get("management-label").textContent = restoring ? "恢复管理" : "临时释放";
+    get("management").querySelector("use").setAttribute("href", "/icons.svg#" + (restoring ? "plug" : "unplug"));
+    get("management-note").textContent = state.managementPending
+      ? "Wi-Fi 操作尚未收尾，请点击恢复管理。"
+      : state.released
+      ? "板载 Wi-Fi 已临时释放。恢复前请结束其他程序对网卡的使用。"
+      : "请通过有线 IP 打开工作台，并先断开 Wi-Fi。";
     get("failover").textContent = state.failover ? "关闭主动探测" : "开启主动探测";
     get("failover").setAttribute("aria-pressed", String(Boolean(state.failover)));
     const pauseLabel = state.paused ? "重新连接" : "断开";
@@ -71,7 +86,8 @@ if (window.location.pathname === "/network") {
       label, interfaceNames[name] || name || "无路由",
     ]));
     const states = {COMPLETED: "已关联", SCANNING: "正在扫描", ASSOCIATING: "正在关联", DISCONNECTED: "未连接", INACTIVE: "未连接"};
-    const status = state.available ? state.paused ? "已暂停" : states[state.state] || "正在等待连接" : "未发现板载 Wi-Fi";
+    const status = state.managementPending ? "管理状态待恢复" : state.released ? "已临时释放" :
+      state.available ? state.paused ? "已暂停" : states[state.state] || "正在等待连接" : "未发现板载 Wi-Fi";
     get("status").textContent = [status, state.ssid && state.ssid, state.signal && state.signal + " dBm", state.operation].filter(Boolean).join(" · ");
 
     get("diagnostics").hidden = !state.failover;
@@ -138,18 +154,26 @@ if (window.location.pathname === "/network") {
       resume: "重新连接已保存的 Wi-Fi。",
       forget: "删除已保存的 Wi-Fi 网络和密码。",
       failover: "更改外网故障切换策略。",
+      "release-management": "临时释放板载 Wi-Fi。释放期间暂停无线配网与备用连接。",
+      "restore-management": "恢复固件对板载 Wi-Fi 的管理。",
       export: payload.enabled ? "导出含明文 Wi-Fi 密码的配置。" : "导出 Wi-Fi 配置。",
     };
     const secret = await authorizeMaintenance(prompts[payload.action]);
     if (!secret) return;
     if (payload.action === "connect") get("password").value = "";
     action(async () => {
-      const reply = await wifiAPI("/configure", {
-        method: "POST",
-        headers: {"Content-Type": "application/json", "X-Htool-Password": encodeURIComponent(secret)},
-        body: JSON.stringify(payload),
-      });
-      if (after) after(reply);
+      try {
+        const reply = await wifiAPI("/configure", {
+          method: "POST",
+          headers: {"Content-Type": "application/json", "X-Htool-Password": encodeURIComponent(secret)},
+          body: JSON.stringify(payload),
+        });
+        if (after) await after(reply);
+      } finally {
+        if (payload.action === "release-management" || payload.action === "restore-management") {
+          try { render(await wifiAPI("")); } catch { /* keep the last known state until the next update */ }
+        }
+      }
     });
   }
 
@@ -194,6 +218,9 @@ if (window.location.pathname === "/network") {
     }
   });
   get("failover").addEventListener("click", () => configure({action: "failover", enabled: !state.failover}));
+  get("management").addEventListener("click", () => {
+    configure({action: canRestoreManagement() ? "restore-management" : "release-management"});
+  });
   buttons();
   subscribeWorkspace("network", render, (error) => { if (error) get("status").textContent = error; });
 }

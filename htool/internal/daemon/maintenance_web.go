@@ -82,6 +82,16 @@ var maintenanceProxy = httputil.ReverseProxy{
 		p.Out.Header.Del("X-Htool-Password")
 		p.Out.Header.Del("X-Htool-Owner")
 		p.Out.Header.Del("Authorization")
+		p.Out.Header.Del("X-Htool-Local-IP")
+		p.Out.Header.Del("X-Htool-Peer-IP")
+		if p.In.URL.Path == "/api/v1/network/configure" {
+			if local, ok := p.In.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr); ok {
+				p.Out.Header.Set("X-Htool-Local-IP", local.IP.String())
+			}
+			if peer, _, err := net.SplitHostPort(p.In.RemoteAddr); err == nil {
+				p.Out.Header.Set("X-Htool-Peer-IP", peer)
+			}
+		}
 		p.Out.Header.Set("X-Htool-Owner", fmt.Sprintf("%x", sha256.Sum256([]byte(sessionToken(p.In)))))
 	},
 	ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) { writeResult(w, unavailable()) },

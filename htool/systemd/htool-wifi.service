@@ -3,6 +3,7 @@ Description=Houzzkit board Wi-Fi
 BindsTo=sys-subsystem-net-devices-wl\x2dhouzzkit.device
 After=sys-subsystem-net-devices-wl\x2dhouzzkit.device systemd-networkd.service htool-userdata-identity.service htool-factory-reset.service
 RequiresMountsFor=/userdata
+ConditionPathExists=!/run/systemd/network/05-htool-wifi-released.network
 
 [Service]
 Type=simple

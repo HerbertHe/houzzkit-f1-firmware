@@ -263,6 +263,13 @@ devices:
                 <button class="action-button primary" type="submit"><svg class="action-icon" aria-hidden="true"><use href="/icons.svg#plug"></use></svg>保存并连接</button>
               </footer>
             </form>
+            <div class="hardware-group">
+              <button type="button" class="action-button" id="wifi-management" disabled>
+                <svg class="action-icon" aria-hidden="true"><use href="/icons.svg#unplug"></use></svg>
+                <span id="wifi-management-label">临时释放</span>
+              </button>
+              <p class="note" id="wifi-management-note">请通过有线 IP 打开工作台，并先断开 Wi-Fi。</p>
+            </div>
             <p class="note" id="wifi-action-status" role="status"></p>
           </article>
           <div class="wifi-settings">

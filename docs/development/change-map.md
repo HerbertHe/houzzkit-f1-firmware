@@ -53,3 +53,8 @@
 随代码更新受影响的索引条目。推进某条链路的基准时，记录已覆盖范围、验证结果和待验证项，继续保留其他链路的原基准。技能保留专题核对步骤。
 
 [HOUZZKitOS 原厂固件逆向报告](../reference/vendor-firmware.md)集中记录串口、Zigbee、板级比对、实时诊断和 SSD 事件处理证据。
+
+
+Docker 刷机恢复覆盖 `backup_docker_mappings.go`、`backup_ssd_apps.go`、`restore_storage.go` 及 `ssd_migration_linux.go` 的启动恢复。验证需核对普通卷和匿名卷是否仍指向归档中的原卷、绑定源是否恢复到项目使用的位置，以及 SSD 缺失或换盘时事务是否等待原目标盘。实机矩阵见[备份与还原](../maintenance/backup-restore.md#刷机后接回-docker-应用)。
+
+刷机恢复专项复审以 `749c0124efb30d32047299edefedc11e103e43ef` 加本次未提交的备份和恢复改动为基准。核对了备份盘点和停写、Compose 覆盖文件、SSD 恢复收尾及旧副本清理。Go 回归跳过两个需要本机监听的工作台探测用例后通过，Linux ARM64 交叉构建通过。原复现已纳入回归：停写通过卷名解析绑定型 local 卷的宿主目录，实际生成的 Compose 覆盖文件合并后禁止为未归档绑定创建目录并要求原卷存在，SSD 旧副本按还原任务保存的磁盘身份核验后可清理。回归同时覆盖备份容器自动删除、挂载信息缺失、SSD 缺失或换盘及旧副本仍被挂载的情况。Ubuntu 和 Armbian 的刷机回放、数据库读写、真实挂载命名空间及 SSD 断电收尾待实机验收。

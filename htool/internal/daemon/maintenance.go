@@ -25,12 +25,13 @@ import (
 var errMaintenanceBusy = errors.New("设备正在执行另一项数据维护操作")
 
 type maintenanceJob struct {
-	ID      string            `json:"id"`
-	Kind    string            `json:"kind"`
-	State   string            `json:"state"`
-	Updated time.Time         `json:"updated"`
-	Detail  string            `json:"detail,omitempty"`
-	Paths   map[string]string `json:"paths,omitempty"`
+	ID        string            `json:"id"`
+	Kind      string            `json:"kind"`
+	State     string            `json:"state"`
+	Updated   time.Time         `json:"updated"`
+	Detail    string            `json:"detail,omitempty"`
+	Paths     map[string]string `json:"paths,omitempty"`
+	SSDCopies map[string]string `json:"ssdCopies,omitempty"`
 }
 
 type maintenanceGrant struct {
@@ -710,7 +711,7 @@ func (m *maintenance) startRestore(w http.ResponseWriter, r *http.Request, owner
 			if plan.revision() != grant.revision {
 				err = errors.New("还原目标已变化，请重新预览确认")
 			} else {
-				job.Paths, err = restoreArchive(ctx, m.dir, job.ID, f, plan, selected, request.Overwrite, func(detail string) {
+				job.Paths, err = restoreArchive(ctx, m.dir, &job, f, plan, selected, request.Overwrite, func(detail string) {
 					job.Detail = detail
 					if err := m.save(job); err != nil {
 						log.Printf("save restore progress: %v", err)

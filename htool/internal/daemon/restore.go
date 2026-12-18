@@ -23,7 +23,8 @@ import (
 )
 
 type restoreOption struct {
-	TargetIdentity string `json:"targetIdentity,omitempty"`
+	TargetIdentity  string `json:"targetIdentity,omitempty"`
+	StorageIdentity string `json:"storageIdentity,omitempty"`
 	portable.Item
 	Target string `json:"target,omitempty"`
 	Action string `json:"action"`
@@ -63,7 +64,7 @@ func findRestorePlan(ctx context.Context, report portable.Report) restorePlan {
 			plan.Options = append(plan.Options, o)
 			continue
 		}
-		if report.Issues[item.ID] != "" && item.Kind != "ssd-apps" {
+		if report.Issues[item.ID] != "" && (item.Kind != "ssd-apps" || item.Source == otaAppsSSDPath) {
 			o.Action = "recover-files"
 			o.Reason = "归档中的该条目有缺项，只能取回到独立目录"
 			plan.Options = append(plan.Options, o)
@@ -105,9 +106,9 @@ func findRestorePlan(ctx context.Context, report portable.Report) restorePlan {
 			o.Reason = "固件固定使用 /dev/ttyUSB0，旧设备映射无需还原"
 		case "volume":
 			state, err := readSSDMigration()
-			if err != nil || state.State == "active" {
+			if err != nil || state.State == "active" && backupSSDStoreUnavailable() != nil {
 				o.Action = "recover-files"
-				o.Reason = "卷文件可取回到管理员恢复目录，再由应用导入 SSD 卷"
+				o.Reason = "Docker 存储未就绪，请挂载 SSD 后重新预览，或先取回卷文件"
 				break
 			}
 			if !compatible {
@@ -126,12 +127,24 @@ func findRestorePlan(ctx context.Context, report portable.Report) restorePlan {
 				o.Reason = "同名卷不是普通本地卷，文件只能取回到管理员恢复目录"
 			} else {
 				o.Action = "create-volume"
+				if state.State == "active" {
+					path := filepath.Join("/userdata/docker/volumes", item.Name, "_data")
+					o.StorageIdentity, _, err = restoreStorage(ctx, path, mounts)
+					if err != nil || o.StorageIdentity == "" {
+						o.Action, o.Reason = "recover-files", "无法核对目标 SSD，请重新挂载后预览"
+						break
+					}
+				}
 				o.Reason = "还原时创建一个同名本地卷"
 			}
 		case "srv":
 			o.Target = hostDataPath("/srv")
 		case "ssd-apps":
-			o.Reason = "本期仅支持设备本地数据还原，可在电脑检查此归档"
+			if item.Source == otaAppsSSDPath {
+				o.Target = otaAppsSSDPath
+			} else {
+				o.Reason = "旧归档的 SSD 条目仅可在电脑检查"
+			}
 		case "panel-apps":
 			if compatible {
 				o.Target = hostDataPath("/opt/1panel/apps")
@@ -139,7 +152,7 @@ func findRestorePlan(ctx context.Context, report portable.Report) restorePlan {
 				o.Action = "recover-files"
 				o.Reason = "目标系统或架构不同，请核对应用版本后导入"
 			}
-		case "panel-config", "panel-compose", "panel-db", "local-debs", "packages", "images", "image-files", "software-files", "docker-projects", "docker-binds":
+		case "panel-config", "panel-compose", "panel-db", "local-debs", "packages", "images", "image-files", "software-files", "docker-projects", "docker-binds", "docker-mappings":
 			o.Action = "recover-files"
 			o.Reason = "导出到管理员恢复目录，供核对后导入。设备不会执行归档中的脚本或替换系统软件"
 		default:
@@ -149,7 +162,7 @@ func findRestorePlan(ctx context.Context, report portable.Report) restorePlan {
 			o.TargetIdentity = directoryIdentity(filepath.Dir(o.Target)) + "/" + directoryIdentity(o.Target)
 			check := mountErr
 			if check == nil {
-				check = maintenancePathMount(o.Target, mounts)
+				o.StorageIdentity, _, check = restoreStorage(ctx, o.Target, mounts)
 			}
 			if check != nil {
 				o.Target = ""
@@ -232,6 +245,7 @@ type restoreChange struct {
 	HadDirectory                bool
 	Switching                   bool
 	Identity                    string
+	StorageIdentity             string `json:",omitempty"`
 }
 
 type restoreResource struct {
@@ -246,6 +260,19 @@ type restoreTransaction struct {
 	Resources      []restoreResource
 	Committed      bool
 	CommittedPaths map[string]string
+}
+
+func (tx restoreTransaction) ssdCopies() map[string]string {
+	if !tx.Committed {
+		return nil
+	}
+	copies := make(map[string]string)
+	for _, change := range tx.Changes {
+		if change.StorageIdentity != "" && change.Previous != "" && tx.CommittedPaths[change.ID] == change.Previous {
+			copies[change.ID] = change.StorageIdentity
+		}
+	}
+	return copies
 }
 
 func saveTransaction(path string, tx restoreTransaction) error {
@@ -278,6 +305,29 @@ func recoverRestoreTransaction(path string, rollback func(restoreTransaction) er
 	}
 	if err != nil {
 		return err
+	}
+	if hasSSDRestoreChanges(tx) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		mounts, err := readResetMounts(ctx)
+		if err != nil {
+			return err
+		}
+		for _, change := range tx.Changes {
+			if change.StorageIdentity == "" {
+				continue
+			}
+			pinned, err := pinRestoreStorage(ctx, change, mounts)
+			if err != nil {
+				return err
+			}
+			defer pinned.Close()
+			if tx.Committed && change.Target == otaAppsSSDPath {
+				if err := registerOTAAppsSSD(ctx); err != nil {
+					return fmt.Errorf("SSD 数据已写入，应用盘登记待收尾：%w", err)
+				}
+			}
+		}
 	}
 	if !tx.Committed {
 		for i := len(tx.Changes) - 1; i >= 0; i-- {
@@ -349,6 +399,7 @@ func recoverRestoreTransaction(path string, rollback func(restoreTransaction) er
 					job.State, job.Detail = "committed-warning", "目录切换已经提交，请核对应用服务。"
 				}
 				job.Paths, job.Updated = tx.CommittedPaths, time.Now().UTC()
+				job.SSDCopies = tx.ssdCopies()
 				data, err := json.Marshal(job)
 				if err != nil {
 					return err
@@ -462,7 +513,8 @@ type stageTarget struct {
 	dirs   []stageDirectory
 }
 
-func restoreArchive(ctx context.Context, stateDir, id string, file *os.File, plan restorePlan, selected map[string]bool, overwrite bool, progress func(string)) (paths map[string]string, resultErr error) {
+func restoreArchive(ctx context.Context, stateDir string, job *maintenanceJob, file *os.File, plan restorePlan, selected map[string]bool, overwrite bool, progress func(string)) (paths map[string]string, resultErr error) {
+	id := job.ID
 	if !opaqueID.MatchString(id) || len(selected) == 0 {
 		return nil, errors.New("请选择需要还原的条目")
 	}
@@ -532,6 +584,11 @@ func restoreArchive(ctx context.Context, stateDir, id string, file *os.File, pla
 			}
 			target = filepath.Join(recovered, option.ID)
 		case "create-volume":
+			path := filepath.Join("/userdata/docker/volumes", option.Name, "_data")
+			identity, _, err := restoreStorage(ctx, path, mounts)
+			if err != nil || identity != option.StorageIdentity {
+				return nil, errors.New("卷存储已变化，请重新预览确认")
+			}
 			exists, err := volumeExists(ctx, option.Name)
 			if err != nil || exists {
 				return nil, errors.New("卷状态已变化，请重新预览确认")
@@ -551,9 +608,6 @@ func restoreArchive(ctx context.Context, stateDir, id string, file *os.File, pla
 		}
 		if !rooted(target) || !realDirectory(filepath.Dir(target)) || used[target] {
 			return nil, errors.New("还原目标重复或不安全")
-		}
-		if err := maintenancePathMount(target, mounts); err != nil {
-			return nil, fmt.Errorf("%s: %w", option.Name, err)
 		}
 		for previous := range used {
 			if strings.HasPrefix(target, previous+"/") || strings.HasPrefix(previous, target+"/") {
@@ -589,6 +643,16 @@ func restoreArchive(ctx context.Context, stateDir, id string, file *os.File, pla
 			return nil, fmt.Errorf("%s: 还原保留的旧副本已存在", option.Name)
 		}
 		change := restoreChange{ID: option.ID, Target: target, Stage: stage, Previous: previous, HadDirectory: realDirectory(target), Identity: directoryIdentity(target)}
+		if option.Action != "recover-files" {
+			change.StorageIdentity = option.StorageIdentity
+		}
+		pinned, err := pinRestoreStorage(ctx, change, mounts)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", option.Name, err)
+		}
+		if pinned != nil {
+			defer pinned.Close()
+		}
 		tx.Changes = append(tx.Changes, change)
 		targets[option.ID] = &stageTarget{change: change}
 		if option.Action != "recover-files" {
@@ -700,10 +764,7 @@ func restoreArchive(ctx context.Context, stateDir, id string, file *os.File, pla
 		return nil, err
 	}
 	for _, change := range tx.Changes {
-		if err := maintenancePathMount(change.Target, mounts); err != nil {
-			return nil, err
-		}
-		if err := maintenancePathMount(change.Stage, mounts); err != nil {
+		if _, err := verifyRestoreStorage(ctx, change, mounts); err != nil {
 			return nil, err
 		}
 	}
@@ -775,6 +836,7 @@ func restoreArchive(ctx context.Context, stateDir, id string, file *os.File, pla
 	if err := saveTransaction(txPath, tx); err != nil {
 		return nil, err
 	}
+	job.SSDCopies = tx.ssdCopies()
 	return paths, nil
 }
 

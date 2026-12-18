@@ -49,15 +49,20 @@ func (m *maintenance) hasRestoreOutput(job maintenanceJob) bool {
 }
 
 type restoreCopy struct {
-	ID       string `json:"id"`
-	Path     string `json:"path"`
-	Identity string `json:"identity"`
+	ID              string `json:"id"`
+	Path            string `json:"path"`
+	Identity        string `json:"identity"`
+	StorageIdentity string `json:"storageIdentity,omitempty"`
 }
 
 func restoreCopyMount(path string, mounts []resetMount) error {
 	if err := maintenancePathMount(path, mounts); err != nil {
 		return err
 	}
+	return restoreCopyAliases(path, mounts, false)
+}
+
+func restoreCopyAliases(path string, mounts []resetMount, onSSD bool) error {
 	origin := coveringMount(path, mounts)
 	relative, err := filepath.Rel(origin.Target, path)
 	if err != nil || !filepath.IsAbs(origin.FSRoot) || origin.Source == "" {
@@ -78,13 +83,95 @@ func restoreCopyMount(path string, mounts []resetMount) error {
 		// The directory-OTA boot path exposes its physical filesystem here.
 		// Other bind aliases can keep a parent of the cleanup path in use.
 		internalRoot := mount.Target == "/run/houzzkit/sysroot" && mount.FSRoot == "/"
-		if !internalRoot && mount.Target != "" && mount.Target != origin.Target && mount.Fstype == origin.Fstype &&
+		// The mounted SSD root is the physical backing of the verified
+		// Docker store. Other aliases and all nested mounts remain protected.
+		backingSSD := onSSD && origin.Target == managedDockerRoot &&
+			mount.Target == ssdTarget && mount.FSRoot == "/" && mount.Device != "" && mount.Device == origin.Device
+		if !internalRoot && !backingSSD && mount.Target != "" && mount.Target != origin.Target && mount.Fstype == origin.Fstype &&
 			mountSource(mount) == source && filepath.IsAbs(mount.FSRoot) &&
 			(mountedUnder(mount.FSRoot, subtree) || mountedUnder(subtree, mount.FSRoot)) {
 			return fmt.Errorf("还原产物仍被挂载：%s", mount.Target)
 		}
 	}
 	return nil
+}
+
+func restoreCopyStorage(ctx context.Context, copy restoreCopy, mounts []resetMount) (string, error) {
+	return checkedRestoreCopyStorage(copy, mounts, func(target string) (string, string, error) {
+		return restoreStorage(ctx, target, mounts)
+	})
+}
+
+func checkedRestoreCopyStorage(copy restoreCopy, mounts []resetMount, verify func(string) (string, string, error)) (string, error) {
+	parent := filepath.Dir(copy.Path)
+	if copy.StorageIdentity == "" {
+		needsSSDRecord := parent == ssdTarget
+		if managedDockerVolume(copy.Path) {
+			state, err := readSSDMigration()
+			if err != nil {
+				return "", err
+			}
+			needsSSDRecord = state.State == "active"
+		}
+		if needsSSDRecord {
+			return "", errors.New("缺少 SSD 旧副本的设备记录，继续保留副本")
+		}
+		return "", restoreCopyMount(copy.Path, mounts)
+	}
+	var target, mountTarget string
+	switch {
+	case parent == ssdTarget:
+		target, mountTarget = otaAppsSSDPath, ssdTarget
+	case managedDockerVolume(copy.Path):
+		target, mountTarget = filepath.Join(parent, "_data"), managedDockerRoot
+	default:
+		return "", errors.New("SSD 旧副本路径不受管理")
+	}
+	identity, mountID, err := verify(target)
+	if err != nil {
+		return "", err
+	}
+	if identity != copy.StorageIdentity || mountID == "" {
+		return "", errors.New("请接回此次还原使用的 SSD，旧副本将继续保留")
+	}
+	origin := coveringMount(copy.Path, mounts)
+	if origin != coveringMount(target, mounts) || origin.Target != mountTarget || origin.Fstype != "ext4" {
+		return "", errors.New("SSD 旧副本不在已核对的挂载上")
+	}
+	if err := rejectNestedStorage(copy.Path, mounts); err != nil {
+		return "", err
+	}
+	return mountID, restoreCopyAliases(copy.Path, mounts, true)
+}
+
+func removeRestoreCopy(ctx context.Context, copy restoreCopy) error {
+	mounts, err := readResetMounts(ctx, "--task", "1")
+	if err != nil {
+		return err
+	}
+	mountID, err := restoreCopyStorage(ctx, copy, mounts)
+	if err != nil {
+		return err
+	}
+	path, parent := copy.Path, filepath.Dir(copy.Path)
+	if !realDirectory(parent) {
+		return fmt.Errorf("还原产物父目录已变化：%s", path)
+	}
+	if mountID != "" {
+		file, pinned, err := pinSSDBackupDir(parent, mountID)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		parent, path = pinned, filepath.Join(pinned, filepath.Base(path))
+	}
+	if directoryIdentity(path) != copy.Identity {
+		return fmt.Errorf("还原产物目录已变化：%s", copy.Path)
+	}
+	if err := os.RemoveAll(path); err != nil {
+		return err
+	}
+	return syncDirectory(parent)
 }
 
 func (m *maintenance) restoreCopies(ctx context.Context, id, kind string) (maintenanceJob, []restoreCopy, error) {
@@ -106,11 +193,13 @@ func (m *maintenance) restoreCopies(ctx context.Context, id, kind string) (maint
 	}
 	copies := make([]restoreCopy, 0)
 	for itemID, path := range paths {
-		if err := restoreCopyMount(path, mounts); err != nil {
+		copy := restoreCopy{ID: itemID, Path: path, StorageIdentity: job.SSDCopies[itemID]}
+		if _, err := restoreCopyStorage(ctx, copy, mounts); err != nil {
 			return job, nil, err
 		}
 		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 			delete(job.Paths, itemID)
+			delete(job.SSDCopies, itemID)
 			continue
 		} else if err != nil {
 			return job, nil, err
@@ -119,7 +208,8 @@ func (m *maintenance) restoreCopies(ctx context.Context, id, kind string) (maint
 		if identity == "" || !realDirectory(path) {
 			return job, nil, fmt.Errorf("还原产物目录已变化：%s", path)
 		}
-		copies = append(copies, restoreCopy{ID: itemID, Path: path, Identity: identity})
+		copy.Identity = identity
+		copies = append(copies, copy)
 	}
 	slices.SortFunc(copies, func(a, b restoreCopy) int { return strings.Compare(a.ID, b.ID) })
 	return job, copies, nil
@@ -333,26 +423,13 @@ func (m *maintenance) cleanupRestoreCopies(w http.ResponseWriter, r *http.Reques
 		}
 		for _, copy := range copies {
 			check, cancel := context.WithTimeout(run, 5*time.Second)
-			mounts, mountErr := readResetMounts(check, "--task", "1")
+			err = removeRestoreCopy(check, copy)
 			cancel()
-			if mountErr != nil {
-				err = mountErr
-				break
-			}
-			if err = restoreCopyMount(copy.Path, mounts); err != nil {
-				break
-			}
-			if !realDirectory(filepath.Dir(copy.Path)) || directoryIdentity(copy.Path) != copy.Identity {
-				err = fmt.Errorf("还原产物目录已变化：%s", copy.Path)
-				break
-			}
-			if err = os.RemoveAll(copy.Path); err != nil {
-				break
-			}
-			if err = syncDirectory(filepath.Dir(copy.Path)); err != nil {
+			if err != nil {
 				break
 			}
 			delete(job.Paths, copy.ID)
+			delete(job.SSDCopies, copy.ID)
 			removed++
 		}
 		parent := filepath.Join(m.dir, recoveredKind, id)

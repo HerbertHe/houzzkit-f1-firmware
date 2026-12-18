@@ -6,12 +6,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"golang.org/x/sys/unix"
 )
 
-const otaAppsSSDPath = "/mnt/ssd/apps"
 const otaAppsSSDRecord = sharedIdentityRoot + "/ota-apps-ssd"
 
 func verifiedOTAAppsSSD(ctx context.Context, registered bool) error {
@@ -134,3 +134,39 @@ func watchOTAAppsSSD(ctx context.Context) error {
 }
 
 func isOTAAppsPath(path string) bool { return mountedUnder(filepath.Clean(path), otaAppsSSDPath) }
+
+func ssdAppsBackupExpected() bool {
+	return resetPending(otaAppsSSDRecord)
+}
+
+func ssdAppsBackupMount(ctx context.Context, parent string, expected resetMount) (string, string, error) {
+	if expected.Target != parent || expected.Fstype != "ext4" {
+		return "", "", errors.New("请先挂载待备份或还原的 SSD")
+	}
+	if err := verifiedOTAAppsSSD(ctx, false); err != nil {
+		return "", "", err
+	}
+	binding, err := readSSDBinding(ssdBindingPath())
+	if err != nil || binding.Pending {
+		return "", "", errors.New("无法核对已绑定的应用 SSD")
+	}
+	if ssdAppsBackupExpected() {
+		if err := trustedIdentityRecord(otaAppsSSDRecord, true); err != nil {
+			return "", "", err
+		}
+		id, err := os.ReadFile(otaAppsSSDRecord)
+		if err != nil || strings.TrimSpace(string(id)) != ssdBindingID(binding) {
+			return "", "", errors.New("应用 SSD 与登记的绑定不符")
+		}
+	}
+	mounts, err := readSSDProcessMounts(ctx, strconv.Itoa(os.Getpid()))
+	if err != nil {
+		return "", "", err
+	}
+	mount, err := uniqueSSDMount(mounts, parent)
+	if err != nil || mount.ID == "" || mount.DevNumber != expected.Device ||
+		mount.FSRoot != expected.FSRoot || mount.FSType != expected.Fstype || mount.Source != expected.Source {
+		return "", "", errors.New("维护服务未看到已核对的应用 SSD")
+	}
+	return ssdBindingID(binding), mount.ID.String(), nil
+}

@@ -12,10 +12,20 @@ type dockerContainer struct {
 	Name   string
 	State  struct{ Running bool }
 	Mounts []struct {
-		Type, Source string
-		RW           bool
+		Type, Source, Destination, Name, Driver, Mode, Propagation string
+		RW                                                         bool
+	}
+	HostConfig struct {
+		Mounts []struct {
+			Type, Target  string
+			VolumeOptions *struct {
+				NoCopy  bool
+				Subpath string
+			}
+		}
 	}
 	Config struct {
+		Image  string
 		Labels map[string]string
 	}
 }

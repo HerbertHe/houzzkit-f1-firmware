@@ -15,6 +15,10 @@ import (
 )
 
 func recoverRestoreCLI() error {
+	return recoverRestoreStartup(true)
+}
+
+func recoverRestoreStartup(deferSSD bool) error {
 	if os.Geteuid() != 0 {
 		return errors.New("root privileges required")
 	}
@@ -27,6 +31,13 @@ func recoverRestoreCLI() error {
 		return err
 	}
 	defer unlock()
+	tx, err := readTransaction(m.restoreJournal())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil || deferSSD && hasSSDRestoreChanges(tx) {
+		return err
+	}
 	return recoverRestoreTransaction(m.restoreJournal(), nil)
 }
 
@@ -115,7 +126,7 @@ func backupCLI(args []string) error {
 		if err := m.save(job); err != nil {
 			return err
 		}
-		job.Paths, err = restoreArchive(ctx, m.dir, id, file, plan, selected, overwrite, nil)
+		job.Paths, err = restoreArchive(ctx, m.dir, &job, file, plan, selected, overwrite, nil)
 		if err != nil {
 			if job.Paths != nil {
 				job.State, job.Detail = "committed-warning", "数据已写入，启动或收尾失败："+scrubLog(err.Error())

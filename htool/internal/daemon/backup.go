@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,6 +38,7 @@ type backupSource struct {
 	portable.Item
 	path       string
 	payload    []byte
+	files      map[string][]byte
 	warn       string
 	ssdMountID string
 }
@@ -204,6 +206,7 @@ func backupInventory(ctx context.Context, profile string) (portable.Manifest, []
 		return m, nil, err
 	}
 	dockerReady := false
+	var volumes []dockerVolume
 	if profile == "full" {
 		accounts, err := backupAccounts()
 		if err != nil {
@@ -218,7 +221,9 @@ func backupInventory(ctx context.Context, profile string) (portable.Manifest, []
 			sources = append(sources, s)
 		}
 		sources = append(sources, pathSource("srv", "/srv 中的业务文件", hostDataPath("/srv")), pathSource("panel-apps", "1Panel 应用数据", hostDataPath("/opt/1panel/apps")), pathSource("image-files", "管理员预选的 Docker 镜像归档", "/var/lib/htool-export/images"))
-		var volumes []dockerVolume
+		if source := backupSSDApps(ctx, mounts); source != nil {
+			sources = append(sources, *source)
+		}
 		runtimeErr := backupSSDStoreUnavailable()
 		err = runtimeErr
 		if runtimeErr == nil {
@@ -237,6 +242,10 @@ func backupInventory(ctx context.Context, profile string) (portable.Manifest, []
 				s := pathSource("volume", volume.Name, volume.Mountpoint)
 				if volume.Driver != "local" || len(volume.Options) != 0 || !volumeName.MatchString(volume.Name) {
 					s.Status, s.Note = "unavailable", "远程卷或带挂载选项的卷需要应用自己的导出"
+					if localBindVolume(volume) {
+						// Coverage is evaluated against the host source below.
+						continue
+					}
 				} else if s.Status == "skipped" {
 					s.Status = "unavailable"
 				}
@@ -254,13 +263,13 @@ func backupInventory(ctx context.Context, profile string) (portable.Manifest, []
 	for i := range sources {
 		source := &sources[i]
 		if source.Status == "ready" && source.path != "" {
-			if _, err := backupStorageMount(ctx, source.path, mounts, source.Kind == "volume"); err != nil {
+			if _, err := backupStorageMount(ctx, source.path, mounts, source.Kind); err != nil {
 				source.Status, source.Note = "unavailable", err.Error()
 			}
 		}
 	}
 	if dockerReady {
-		sources = append(sources, dockerBackupGaps(ctx, sources, mounts)...)
+		sources = append(sources, dockerBackupGaps(ctx, sources, mounts, volumes)...)
 	}
 	m, err = backupManifestForSources(m, sources)
 	return m, sources, err
@@ -268,7 +277,7 @@ func backupInventory(ctx context.Context, profile string) (portable.Manifest, []
 
 // Record user data outside the supported trees so a valid archive is not
 // mistaken for a complete copy of a container with arbitrary bind mounts.
-func dockerBackupGaps(ctx context.Context, sources []backupSource, mounts []resetMount) []backupSource {
+func dockerBackupGaps(ctx context.Context, sources []backupSource, mounts []resetMount, volumes []dockerVolume) []backupSource {
 	var missing []backupSource
 	seen := make(map[string]bool)
 	add := func(kind, name, detail string) {
@@ -298,6 +307,12 @@ func dockerBackupGaps(ctx context.Context, sources []backupSource, mounts []rese
 		}
 		add(kind, path, "该宿主路径未纳入自动归档，请单独导出")
 	}
+	for _, volume := range volumes {
+		if localBindVolume(volume) {
+			check(volume.Options["device"], "docker-binds", true, false)
+		}
+	}
+	var mappings []backupContainerMapping
 	projects := newOTAComposeScan(ctx, func(_ string, path string, writable, bind bool) bool {
 		check(path, "docker-projects", writable, bind)
 		// A project file outside the archive can still point to other data.
@@ -310,6 +325,10 @@ func dockerBackupGaps(ctx context.Context, sources []backupSource, mounts []rese
 		add("docker-projects", name, item.Detail)
 	})
 	if err := scanDockerContainers(ctx, func(container dockerContainer) {
+		mapping := backupContainerMounts(container, sources, mounts)
+		if len(mapping.Mounts) > 0 || len(mapping.ComposeFiles) > 0 {
+			mappings = append(mappings, mapping)
+		}
 		for _, mount := range container.Mounts {
 			if mount.Type == "bind" {
 				check(mount.Source, "docker-binds", mount.RW, true)
@@ -321,6 +340,9 @@ func dockerBackupGaps(ctx context.Context, sources []backupSource, mounts []rese
 		}
 	}); err != nil {
 		add("docker-binds", "Docker 挂载盘点", err.Error())
+	}
+	if len(mappings) > 0 || len(volumes) > 0 {
+		missing = append(missing, dockerMappingSource(mappings, volumes, sources))
 	}
 	projects.scanDefaultProjects()
 	if ctx.Err() != nil {
@@ -425,8 +447,18 @@ func directoryBackupMetadata(path string, info os.FileInfo) (*portable.Directory
 
 func copySource(ctx context.Context, archive *portable.Writer, source backupSource) error {
 	if source.path == "" {
-		return archive.Add(&tar.Header{Name: "data/" + source.ID + "/data.txt", Typeflag: tar.TypeReg, Mode: 0600,
-			Size: int64(len(source.payload)), ModTime: time.Unix(0, 0)}, bytes.NewReader(source.payload))
+		files := source.files
+		if files == nil {
+			files = map[string][]byte{"data.txt": source.payload}
+		}
+		for _, name := range slices.Sorted(maps.Keys(files)) {
+			data := files[name]
+			if err := archive.Add(&tar.Header{Name: "data/" + source.ID + "/" + name, Typeflag: tar.TypeReg, Mode: 0600,
+				Size: int64(len(data)), ModTime: time.Unix(0, 0)}, bytes.NewReader(data)); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	path := source.path
 	if source.ssdMountID != "" {
@@ -514,18 +546,28 @@ func copySource(ctx context.Context, archive *portable.Writer, source backupSour
 type runningContainer struct {
 	ID         string
 	HostConfig struct{ AutoRemove bool }
-	Mounts     []struct{ Source string }
+	Mounts     []struct{ Type, Name, Source string }
 }
 
-func containersToStop(containers []runningContainer, sources []backupSource, mounts []resetMount) ([]string, error) {
+func containersToStop(containers []runningContainer, sources []backupSource, mounts []resetMount, volumes map[string]dockerVolume) ([]string, error) {
 	var ids []string
 	for _, container := range containers {
 		related := false
 		for _, mount := range container.Mounts {
-			if !filepath.IsAbs(mount.Source) {
+			sourcePath := mount.Source
+			if mount.Type == "volume" {
+				volume, ok := volumes[mount.Name]
+				if !ok {
+					return nil, fmt.Errorf("无法确认容器 %.12s 使用的卷 %q", container.ID, mount.Name)
+				}
+				if localBindVolume(volume) {
+					sourcePath = volume.Options["device"]
+				}
+			}
+			if !filepath.IsAbs(sourcePath) {
 				continue
 			}
-			mountPath := filepath.Clean(mount.Source)
+			mountPath := filepath.Clean(sourcePath)
 			if resolved, err := filepath.EvalSymlinks(mountPath); err == nil {
 				mountPath = resolved
 			}
@@ -587,6 +629,17 @@ func pauseApplications(ctx context.Context, stateDir string, sources []backupSou
 				return nil, fmt.Errorf("无法确认运行中的容器：%w", err)
 			}
 			ids := strings.Fields(string(list))
+			var volumeByName map[string]dockerVolume
+			if len(ids) != 0 {
+				volumes, err := localVolumes(ctx)
+				if err != nil {
+					return nil, fmt.Errorf("无法核对容器卷的实际挂载：%w", err)
+				}
+				volumeByName = make(map[string]dockerVolume, len(volumes))
+				for _, volume := range volumes {
+					volumeByName[volume.Name] = volume
+				}
+			}
 			for start := 0; start < len(ids); start += 64 {
 				data, err := docker(ctx, append([]string{"inspect", "--type", "container"}, ids[start:min(start+64, len(ids))]...)...)
 				if err != nil {
@@ -596,7 +649,7 @@ func pauseApplications(ctx context.Context, stateDir string, sources []backupSou
 				if err := json.Unmarshal(data, &containers); err != nil {
 					return nil, err
 				}
-				stop, err := containersToStop(containers, sources, mounts)
+				stop, err := containersToStop(containers, sources, mounts, volumeByName)
 				if err != nil {
 					return nil, err
 				}
@@ -770,7 +823,7 @@ func writeBackup(ctx context.Context, stateDir string, dst io.Writer, m portable
 		}
 		for i, source := range sources {
 			if source.Status == "ready" && source.path != "" {
-				mountID, err := backupStorageMount(ctx, source.path, mounts, source.Kind == "volume")
+				mountID, err := backupStorageMount(ctx, source.path, mounts, source.Kind)
 				if err != nil {
 					return false, fmt.Errorf("%s: %w", source.Name, err), nil
 				}
@@ -836,8 +889,12 @@ func backupSSDStoreUnavailable() error {
 	return nil
 }
 
-func backupStorageMount(ctx context.Context, path string, mounts []resetMount, volume bool) (string, error) {
-	if !volume {
+func backupStorageMount(ctx context.Context, path string, mounts []resetMount, kind string) (string, error) {
+	if kind == "ssd-apps" {
+		_, mountID, err := ssdAppsBackupStorage(ctx, path, mounts)
+		return mountID, err
+	}
+	if kind != "volume" {
 		return "", maintenancePathMount(path, mounts)
 	}
 	state, err := readSSDMigration()

@@ -261,6 +261,11 @@ func ssdPrepareRuntime(component string, checkOnly bool) error {
 	if !slices.Contains(ssdStoreNames, component) {
 		return errors.New("unknown runtime component")
 	}
+	if !checkOnly {
+		if pending, err := pendingSSDRestore(); err != nil || pending {
+			return errors.Join(err, errors.New("SSD 数据还原待收尾，容器服务保持暂停"))
+		}
+	}
 	if !checkOnly && resetPending(otaAppsSSDRecord) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		err := ensureOTAAppsSSD(ctx)
@@ -299,6 +304,19 @@ func mountSSDStores(ctx context.Context) error {
 		return err
 	}
 	if state.State != "active" {
+		pending, err := pendingSSDRestore()
+		if err != nil {
+			return err
+		}
+		if pending {
+			if err := recoverMountedSSDRestore(); err != nil {
+				return err
+			}
+			// A restore on a bound but unregistered applications disk also
+			// held Docker during the early boot check.
+			return ssdCommand(ctx, "", "/usr/bin/systemctl", "--no-block", "start",
+				"containerd.service", "docker.socket", "docker.service", "htool-ssd-resume.service")
+		}
 		return resumeOTAAppsSSD(ctx)
 	}
 	mounts, err := readSSDMounts(ctx)
@@ -387,6 +405,9 @@ func mountSSDStores(ctx context.Context) error {
 			result = errors.Join(result, syscall.Unmount(mounted[i], 0))
 		}
 		return result
+	}
+	if err := recoverMountedSSDRestore(); err != nil {
+		return err
 	}
 	if len(mounted) != 0 {
 		// A disappearing device may exhaust Docker's start rate limit.

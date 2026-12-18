@@ -271,3 +271,59 @@ func TestBackupReportsDataAndAliasesSeparately(t *testing.T) {
 		t.Fatal("unavailable source reported as included")
 	}
 }
+
+func TestRestoreSSDCopyChecksOriginalStorageAndMountReferences(t *testing.T) {
+	const jobID = "0123456789abcdef0123456789abcdef"
+	const itemID = "ssd-apps-test"
+	physical := resetMount{Target: ssdTarget, Source: "/dev/nvme0n1p1", Device: "259:1", FSRoot: "/", Fstype: "ext4"}
+	mounts := []resetMount{{Target: "/", Source: "/dev/mmcblk0p5", Device: "179:5", FSRoot: "/deployments/f1", Fstype: "ext4"}, physical}
+	copy := restoreCopy{
+		ID: itemID, Path: filepath.Join(ssdTarget, ".htool-old-"+jobID+"-"+itemID),
+		StorageIdentity: "original-ssd",
+	}
+	verify := func(target string) (string, string, error) {
+		if target != otaAppsSSDPath {
+			t.Fatalf("unexpected target: %s", target)
+		}
+		return "original-ssd", "101", nil
+	}
+	if mountID, err := checkedRestoreCopyStorage(copy, mounts, verify); err != nil || mountID != "101" {
+		t.Fatalf("verified SSD old copy could not be cleaned: %q %v", mountID, err)
+	}
+	if _, err := checkedRestoreCopyStorage(copy, mounts[:1], verify); err == nil {
+		t.Fatal("accepted an eMMC path when the SSD mount was absent")
+	}
+	if _, err := checkedRestoreCopyStorage(copy, mounts, func(string) (string, string, error) {
+		return "replacement", "201", nil
+	}); err == nil {
+		t.Fatal("accepted a replacement SSD")
+	}
+	nested := resetMount{Target: filepath.Join(copy.Path, "db"), Source: "/dev/sda1", Device: "8:1", FSRoot: "/", Fstype: "ext4"}
+	if _, err := checkedRestoreCopyStorage(copy, append(mounts, nested), verify); err == nil {
+		t.Fatal("accepted a nested mount in the old copy")
+	}
+	tx := restoreTransaction{Committed: true, CommittedPaths: map[string]string{itemID: copy.Path},
+		Changes: []restoreChange{{ID: itemID, Previous: copy.Path, StorageIdentity: copy.StorageIdentity}}}
+	if got := tx.ssdCopies()[itemID]; got != copy.StorageIdentity {
+		t.Fatalf("restore job lost its SSD identity: %q", got)
+	}
+
+	copy.Path = filepath.Join(managedDockerRoot, "volumes", "myvol", ".htool-old-"+jobID+"-volume-test")
+	dockerStore := physical
+	dockerStore.Target, dockerStore.FSRoot = managedDockerRoot, "/.managed/docker"
+	mounts = append(mounts, dockerStore)
+	verifyVolume := func(target string) (string, string, error) {
+		if target != filepath.Join(managedDockerRoot, "volumes", "myvol", "_data") {
+			t.Fatalf("unexpected volume target: %s", target)
+		}
+		return "original-ssd", "102", nil
+	}
+	if _, err := checkedRestoreCopyStorage(copy, mounts, verifyVolume); err != nil {
+		t.Fatalf("the verified SSD backing mount should not block cleanup: %v", err)
+	}
+	alias := dockerStore
+	alias.Target = "/other-bind"
+	if _, err := checkedRestoreCopyStorage(copy, append(mounts, alias), verifyVolume); err == nil {
+		t.Fatal("accepted a second bind alias to the old copy")
+	}
+}

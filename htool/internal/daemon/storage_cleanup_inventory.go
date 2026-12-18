@@ -93,7 +93,7 @@ func allocatedCleanupFile(path string) *uint64 {
 	return &bytes
 }
 
-func restoreCleanupItem(ctx context.Context, paths map[string]string, kind, id string, busy bool, mounts []resetMount, device func(string) string) (cleanupItem, bool) {
+func restoreCleanupItem(ctx context.Context, paths, ssdCopies map[string]string, kind, id string, busy bool, mounts []resetMount, device func(string) string) (cleanupItem, bool) {
 	if len(paths) == 0 {
 		return cleanupItem{}, false
 	}
@@ -111,8 +111,8 @@ func restoreCleanupItem(ctx context.Context, paths map[string]string, kind, id s
 	} else {
 		var total uint64
 		known, mixed, found := true, false, false
-		for _, path := range paths {
-			if err := restoreCopyMount(path, mounts); err != nil {
+		for id, path := range paths {
+			if _, err := restoreCopyStorage(ctx, restoreCopy{Path: path, StorageIdentity: ssdCopies[id]}, mounts); err != nil {
 				found = true
 				item.State, item.Detail, item.Device = "protected", err.Error(), ""
 				known = false
@@ -222,7 +222,7 @@ func (m *maintenance) serveCleanupInventory(w http.ResponseWriter, r *http.Reque
 			plan.add(item)
 		case job.Kind == "restore":
 			for _, kind := range []string{oldRestoreKind, recoveredKind} {
-				item, ok := restoreCleanupItem(ctx, m.restoreOutput(job, kind), kind, job.ID, busy, mounts, device)
+				item, ok := restoreCleanupItem(ctx, m.restoreOutput(job, kind), job.SSDCopies, kind, job.ID, busy, mounts, device)
 				if ok && len(plan.Items) < cleanupInventoryLimit {
 					plan.add(item)
 				}

@@ -164,9 +164,10 @@ for watchdog_config in DW_WATCHDOG=y WATCHDOG_HANDLE_BOOT_ENABLED=y WATCHDOG_OPE
   grep -Fxq "CONFIG_$watchdog_config" "$sdk/kernel/.config" ||
     fail "Missing Force1 watchdog configuration: CONFIG_$watchdog_config"
 done
-# Native Tailscale requires IPv6 policy routing in both firmware variants.
-grep -Fxq 'CONFIG_IPV6_MULTIPLE_TABLES=y' "$sdk/kernel/.config" ||
-  fail "Missing IPv6 policy routing for Tailscale: CONFIG_IPV6_MULTIPLE_TABLES"
+# Validate the actual shared kernel config before packaging either rootfs.
+for feature in TUN VLAN_8021Q NF_TABLES NF_TABLES_INET NF_TABLES_ARP NFT_CT NFT_FIB_INET NF_CT_NETLINK NF_CONNTRACK_MARK IP_MULTIPLE_TABLES IPV6_MULTIPLE_TABLES; do
+  grep -qx "CONFIG_$feature=y" "$sdk/kernel/.config" || fail "Missing $feature support in $flavor kernel"
+done
 # Both images use the Force1 PCIe WLAN driver with its embedded firmware.
 grep -qx 'CONFIG_RTL88x2CE=y' "$sdk/kernel/.config" || fail "Missing built-in RTL8822CE driver"
 [[ "$kernel_release" =~ ^[0-9][A-Za-z0-9._+-]*$ ]] || fail "Invalid BSP kernel release"
@@ -206,9 +207,6 @@ if [[ "$flavor" == ubuntu ]]; then
   sudo systemctl --root="$rootfs_tree" enable systemd-resolved.service
 fi
 
-for feature in TUN VLAN_8021Q NF_TABLES NF_TABLES_INET NF_TABLES_ARP NFT_CT NFT_FIB_INET NF_CT_NETLINK NF_CONNTRACK_MARK IP_MULTIPLE_TABLES IPV6_MULTIPLE_TABLES; do
-  grep -qx "CONFIG_$feature=y" "$sdk/kernel/.config" || fail "Missing $feature support in $flavor kernel"
-done
 sudo bash "$PWD/.github/scripts/install-tailscale.sh" "$rootfs_tree"
 
 # The Ubuntu snapshot also ships a generic btusb module for a different kernel setup.

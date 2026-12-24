@@ -52,6 +52,26 @@ git -C "$framework" checkout --quiet --detach FETCH_HEAD
 [[ "$(git -C "$framework" rev-parse HEAD)" == "$ARMBIAN_REVISION" ]]
 mkdir -p "$framework/userpatches"
 cp "$profile/config-houzzkit.conf" "$framework/userpatches/"
+# Stage the checksum-pinned Debian upstream release before Docker is launched.
+# Armbian bind-mounts userpatches, so the container needs no GitLab access.
+mmdebstrap_archive="$framework/mmdebstrap.tar.gz"
+mmdebstrap_ready=no
+for mirror in https://deb.debian.org/debian https://ftp.debian.org/debian; do
+  if curl --fail --location --silent --show-error --retry 2 --connect-timeout 10 --max-time 90 \
+    "$mirror/pool/main/m/mmdebstrap/mmdebstrap_${MMDEBSTRAP_VERSION}.orig.tar.gz" -o "$mmdebstrap_archive" &&
+    printf '%s  %s\n' "$MMDEBSTRAP_SHA256" "$mmdebstrap_archive" | sha256sum -c -; then
+    mmdebstrap_ready=yes
+    break
+  fi
+done
+[[ "$mmdebstrap_ready" == yes ]] || { echo '::error::Unable to download verified mmdebstrap source release' >&2; exit 1; }
+mkdir -p "$framework/userpatches/mmdebstrap"
+tar -xzf "$mmdebstrap_archive" -C "$framework/userpatches/mmdebstrap" --strip-components=1 \
+  mmdebstrap/mmdebstrap mmdebstrap/CHANGELOG.md
+chmod 0755 "$framework/userpatches/mmdebstrap/mmdebstrap"
+rm -f "$mmdebstrap_archive"
+git -C "$framework" apply --check "$profile/mmdebstrap-pinned-source.patch"
+git -C "$framework" apply "$profile/mmdebstrap-pinned-source.patch"
 (
   cd "$framework"
   ./compile.sh rootfs houzzkit ARCH=arm64 RELEASE=noble BUILD_MINIMAL=yes BUILD_DESKTOP=no \

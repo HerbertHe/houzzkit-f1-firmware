@@ -2,6 +2,10 @@
 
 按变更提交到 `main` 的北京时间日期倒序记录。`main` 是正式发布分支。推送触发的固件构建成功后自动发布正式版。
 
+## 2026-12-25
+
+- 补齐 Tailscale 所需 VLAN、nftables FIB/ARP 和连接标记内核配置，提前校验实际编译配置；Armbian 使用 Debian 官方固定版本、SHA256 校验的 mmdebstrap 源码包，避免 Docker 构建依赖单一 GitLab 端点。
+
 ## 2026-12-21
 
 - Ubuntu 与 Armbian 增加默认关闭的 Tailscale。工作台支持启停和登录。本机已开放的服务可通过设备的 Tailscale 地址访问，目录式 OTA 沿用共享 eMMC 的节点身份。

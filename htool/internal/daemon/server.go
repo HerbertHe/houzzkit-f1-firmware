@@ -65,7 +65,7 @@ func redirectHTTPS(w http.ResponseWriter, r *http.Request) {
 	}
 	path := "/"
 	switch r.URL.Path {
-	case "/welcome", "/login", "/hardware/boot-checks", "/hardware/serial", "/firmware", "/network", "/storage", "/storage/ssd", "/logs", "/apps", mcpPage, panelPagePath:
+	case "/welcome", "/login", "/hardware/boot-checks", "/hardware/serial", "/firmware", "/network", "/storage", "/storage/ssd", "/logs", "/apps", mcpPage, tailscalePage, panelPagePath:
 		path = r.URL.Path
 	}
 	http.Redirect(w, r, "https://"+host+path, http.StatusTemporaryRedirect)
@@ -190,11 +190,11 @@ func (h webHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case mcpURL + "/skill":
 		h.serveMCPSkill(w, r)
-	case "/style.css", "/mcp.js", "/app.js", "/login.js", "/workspace.js", "/live.js", "/hardware.js", "/maintenance.js", "/firmware.js", "/removable.js", "/storage-format.js", "/ssd.js", "/serial.js", "/wifi.js", "/icons.svg":
+	case "/style.css", "/tailscale.js", "/mcp.js", "/app.js", "/login.js", "/workspace.js", "/live.js", "/hardware.js", "/maintenance.js", "/firmware.js", "/removable.js", "/storage-format.js", "/ssd.js", "/serial.js", "/wifi.js", "/icons.svg":
 		if allowMethod(w, r, http.MethodGet, http.MethodHead) {
 			http.ServeFileFS(w, r, web.Files, web.StaticPath(r.URL.Path))
 		}
-	case "/", "/welcome", "/login", "/hardware/boot-checks", "/hardware/serial", "/firmware", "/network", "/storage", "/storage/ssd", "/logs", "/apps", mcpPage, panelPagePath, "/api/v1/workbench":
+	case "/", "/welcome", "/login", "/hardware/boot-checks", "/hardware/serial", "/firmware", "/network", "/storage", "/storage/ssd", "/logs", "/apps", mcpPage, tailscalePage, panelPagePath, "/api/v1/workbench":
 		if allowMethod(w, r, http.MethodGet, http.MethodHead) {
 			h.page(w, r)
 		}

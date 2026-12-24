@@ -1,0 +1,11 @@
+[Unit]
+Description=Houzzkit remote maintenance control socket
+After=systemd-sysusers.service
+
+[Socket]
+ListenStream=/run/htool-tailscale.sock
+SocketUser=htool
+SocketMode=0600
+
+[Install]
+WantedBy=sockets.target

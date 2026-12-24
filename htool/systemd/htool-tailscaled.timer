@@ -1,0 +1,10 @@
+[Unit]
+Description=Start enabled Houzzkit Tailscale after boot
+
+[Timer]
+OnBootSec=10s
+AccuracySec=1s
+Unit=htool-tailscaled.service
+
+[Install]
+WantedBy=timers.target

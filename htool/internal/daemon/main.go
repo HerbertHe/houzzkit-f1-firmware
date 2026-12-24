@@ -334,6 +334,24 @@ func Run() {
 		}
 		return
 	}
+	if len(os.Args) == 2 && os.Args[1] == "tailscale-allowed" {
+		enabled, err := prepareTailscaleBoot()
+		if err != nil {
+			// systemd treats 255 from ExecCondition as a start failure, so
+			// the optional service retries unavailable state.
+			os.Exit(255)
+		}
+		if !enabled {
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "tailscale-daemon" {
+		if err := runTailscaleDaemon(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "wifi-failover" {
 		runWiFiFailover()
 		return
@@ -372,6 +390,8 @@ func Run() {
 		err = runMCPBroker(listener)
 	case "maintenance":
 		err = runMaintenance(listener)
+	case "tailscale-control":
+		err = runTailscaleController(listener)
 	case "firmware-check":
 		err = runFirmwareCheck(listener)
 	default:

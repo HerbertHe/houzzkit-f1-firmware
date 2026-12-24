@@ -1,0 +1,13 @@
+[Unit]
+Description=Houzzkit remote maintenance controller
+Requires=htool-tailscale.socket
+After=htool-tailscale.socket
+
+[Service]
+Sockets=htool-tailscale.socket
+ExecStart=/usr/local/bin/htoold tailscale-control
+UMask=0077
+ProtectSystem=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+TimeoutStopSec=5s

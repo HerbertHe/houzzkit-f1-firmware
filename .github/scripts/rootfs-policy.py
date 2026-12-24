@@ -32,6 +32,8 @@ REQUIRED_UNIT_LINKS = {
     "multi-user.target.wants/houzzkit-ethernet-tuning.service": "houzzkit-ethernet-tuning.service",
     "timers.target.wants/htool-ota-prune.timer": "htool-ota-prune.timer",
     "sockets.target.wants/htool-firmware-check.socket": "htool-firmware-check.socket",
+    "sockets.target.wants/htool-tailscale.socket": "htool-tailscale.socket",
+    "timers.target.wants/htool-tailscaled.timer": "htool-tailscaled.timer",
     "sockets.target.wants/htool-mcp.socket": "htool-mcp.socket",
     "multi-user.target.wants/htool-factory-reset.service": "htool-factory-reset.service",
     "htool-account.socket.requires/htool-factory-reset.service": "htool-factory-reset.service",
@@ -46,6 +48,20 @@ TTY_RULES = ("51-tty.rules", "51-ttyusb.rules")
 POSIX_ACLS = ("system.posix_acl_access", "system.posix_acl_default")
 ACL_PARENTS = ("/", "/etc", "/var", "/var/lib")
 UNITS = {
+    "/usr/lib/systemd/system/htool-tailscale.socket": (
+        "ListenStream=/run/htool-tailscale.sock", "SocketUser=htool", "SocketMode=0600",
+    ),
+    "/usr/lib/systemd/system/htool-tailscale.service": (
+        "Requires=htool-tailscale.socket", "ExecStart=/usr/local/bin/htoold tailscale-control",
+    ),
+    "/usr/lib/systemd/system/htool-tailscaled.timer": (
+        "OnBootSec=10s", "Unit=htool-tailscaled.service",
+    ),
+    "/usr/lib/systemd/system/htool-tailscaled.service": (
+        "ExecCondition=/usr/local/bin/htoold tailscale-allowed",
+        "ExecStart=/usr/local/bin/htoold tailscale-daemon",
+        "RuntimeDirectoryMode=0700",
+    ),
     "/usr/lib/systemd/system/htool-ssd.timer": (
         "OnBootSec=5s", "Unit=htool-ssd.service", "WantedBy=timers.target",
     ),
@@ -405,6 +421,22 @@ def verify(root, flavor, image):
     for link in NETWORK_LINKS:
         if not (root / "etc/systemd/system" / link).is_symlink():
             raise ValueError(f"{link}: expected a link enabling the network service")
+    for path in ("/var/lib/htool-tailscale", "/userdata/.houzzkit-identity/tailscale"):
+        if os.path.lexists(root / path.lstrip("/")):
+            raise ValueError(f"{path}: fresh image must not contain Tailscale state")
+    tailscale_policy = root / "usr/lib/htool/tailscaled.json"
+    expected = Path(__file__).resolve().parents[2] / "htool/systemd/htool-tailscaled.json"
+    if json.loads(tailscale_policy.read_text()) != json.loads(expected.read_text()):
+        raise ValueError("Tailscale settings differ from the firmware node policy")
+    for path in (
+        "usr/lib/systemd/system/nftables.service.d/60-houzzkit-tailscale.conf",
+        "usr/lib/htool/tailscale/bin/ip",
+    ):
+        if os.path.lexists(root / path):
+            raise ValueError(f"{path}: legacy Tailscale network override in rootfs")
+    for path in ("usr/bin/tailscale", "usr/bin/tailscaled"):
+        if not os.access(root / path, os.X_OK):
+            raise ValueError(f"{path}: missing Tailscale runtime executable")
     for link, unit in REQUIRED_UNIT_LINKS.items():
         path = f"/etc/systemd/system/{link}"
         target = root / path.lstrip("/")

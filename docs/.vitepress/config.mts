@@ -34,6 +34,7 @@ export default defineConfig({
         { text: '空间占用与外部存储', link: '/maintenance/storage' },
         { text: '备份与还原', link: '/maintenance/backup-restore' },
         { text: '恢复出厂', link: '/maintenance/factory-reset' },
+        { text: 'Tailscale 远程维护', link: '/maintenance/tailscale' },
         { text: 'MCP 自动维护', link: '/maintenance/mcp' },
         { text: '日志与排查', link: '/maintenance/logs' },
         { text: '在线更新', link: '/maintenance/ota' },

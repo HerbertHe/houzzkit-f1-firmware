@@ -1,0 +1,12 @@
+{
+  "version": "alpha0",
+  "locked": false,
+  "netfilterMode": "off",
+  "acceptDNS": false,
+  "acceptRoutes": false,
+  "runSSHServer": false,
+  "runWebClient": false,
+  "advertiseRoutes": [],
+  "exitNode": "",
+  "remoteConfig": false
+}

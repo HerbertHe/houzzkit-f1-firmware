@@ -12,6 +12,7 @@
   <script src="/serial.js" defer></script>
   <script src="/maintenance.js" defer></script>
   <script src="/mcp.js" defer></script>
+  <script src="/tailscale.js" defer></script>
   <script src="/storage-format.js" defer></script>
   <script src="/removable.js" defer></script>
   <script src="/ssd.js" defer></script>
@@ -31,6 +32,7 @@
         <a href="/"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#activity"></use></svg>硬件状态</a>
         <a href="/hardware/serial"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#serial-terminal"></use></svg>串口助手</a>
         <a href="/hardware/boot-checks"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#list-checks"></use></svg>启动检查</a>
+        <a href="/maintenance/tailscale"><svg class="action-icon" aria-hidden="true" focusable="false"><use href="/icons.svg#network"></use></svg>远程维护</a>
       </div>
       <div class="nav-group">
         <span class="nav-title">应用与数据</span>
@@ -465,6 +467,24 @@ devices:
             </footer>
           </article>
         </dialog>
+      </section>
+      <section data-route="/maintenance/tailscale" hidden>
+        <div class="page-heading">
+          <h1>远程维护</h1>
+          <p class="note">启用后，可在 tailnet 内通过设备地址访问工作台和本机已开放的服务。请在 Tailscale 管理后台授权需要访问此设备的账号。</p>
+        </div>
+        <article class="account mcp-card">
+          <div class="card-heading"><h2>Tailscale</h2><p id="tailscale-state" role="status">正在读取状态…</p></div>
+          <div class="mcp-actions">
+            <button type="button" class="action-button" id="tailscale-enable" disabled>启用</button>
+            <button type="button" class="action-button" id="tailscale-login" disabled>登录或重试</button>
+            <button type="button" class="action-button" id="tailscale-disable" disabled>停用</button>
+            <a id="tailscale-auth" class="action-button" target="_blank" rel="noopener noreferrer" hidden>打开 Tailscale 授权页</a>
+          </div>
+          <p id="tailscale-local-note" class="note" hidden>远程连接中可以查看状态。请从局域网工作台修改设置。</p>
+          <ul id="tailscale-addresses"></ul>
+          <p id="tailscale-result" class="note" role="status"></p>
+        </article>
       </section>
       <section data-route="/maintenance/mcp" hidden>
         <div class="page-heading">

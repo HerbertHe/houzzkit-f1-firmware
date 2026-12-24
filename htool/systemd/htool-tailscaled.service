@@ -1,0 +1,16 @@
+[Unit]
+Description=Houzzkit optional Tailscale network
+After=htool-factory-reset.service htool-userdata-identity.service
+
+[Service]
+Type=exec
+ExecCondition=/usr/local/bin/htoold tailscale-allowed
+ExecStart=/usr/local/bin/htoold tailscale-daemon
+RuntimeDirectory=htool-tailscaled
+RuntimeDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=15s
+TimeoutStopSec=10s
+StandardOutput=null
+StandardError=null

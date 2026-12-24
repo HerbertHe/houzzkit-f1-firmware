@@ -21,6 +21,8 @@ type maintenanceRoute struct {
 var maintenanceRoutes = map[string]maintenanceRoute{
 	otaRuntimeRepairURL:                 {method: "POST", password: true, transfer: true},
 	otaDockerPlanURL:                    {method: "GET"},
+	tailscaleURL:                        {method: "GET"},
+	tailscaleURL + "/operate":           {method: "POST", password: true},
 	mcpURL:                              {method: "GET"},
 	mcpURL + "/operate":                 {method: "POST", password: true},
 	ssdMigrationURL:                     {method: "GET", transfer: true},
@@ -66,35 +68,46 @@ var maintenanceRoutes = map[string]maintenanceRoute{
 	"/api/v1/logs/clear":                {method: "POST", password: true},
 }
 
-var maintenanceProxy = httputil.ReverseProxy{
-	Transport: &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "unix", maintenanceSocket)
+var maintenanceProxy = localMaintenanceProxy(maintenanceSocket)
+var tailscaleProxy = localMaintenanceProxy(tailscaleControlSocket)
+
+func localMaintenanceProxy(socket string) httputil.ReverseProxy {
+	return httputil.ReverseProxy{
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "unix", socket)
+			},
+			IdleConnTimeout: 15 * time.Second,
 		},
-		IdleConnTimeout: 15 * time.Second,
-	},
-	FlushInterval: -1,
-	Rewrite: func(p *httputil.ProxyRequest) {
-		p.Out.URL.Scheme = "http"
-		p.Out.URL.Host = "localhost"
-		p.Out.Host = "localhost"
-		p.Out.Header.Del("Cookie")
-		p.Out.Header.Del("X-Htool-Password")
-		p.Out.Header.Del("X-Htool-Owner")
-		p.Out.Header.Del("Authorization")
-		p.Out.Header.Del("X-Htool-Local-IP")
-		p.Out.Header.Del("X-Htool-Peer-IP")
-		if p.In.URL.Path == "/api/v1/network/configure" {
-			if local, ok := p.In.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr); ok {
-				p.Out.Header.Set("X-Htool-Local-IP", local.IP.String())
+		FlushInterval: -1,
+		Rewrite: func(p *httputil.ProxyRequest) {
+			p.Out.URL.Scheme = "http"
+			p.Out.URL.Host = "localhost"
+			p.Out.Host = "localhost"
+			p.Out.Header.Del("Cookie")
+			p.Out.Header.Del("X-Htool-Password")
+			p.Out.Header.Del("X-Htool-Owner")
+			p.Out.Header.Del("Authorization")
+			p.Out.Header.Del("X-Htool-Local-IP")
+			p.Out.Header.Del("X-Htool-Peer-IP")
+			p.Out.Header.Del("X-Htool-Tailscale-Local")
+			if socket == tailscaleControlSocket {
+				if tailscaleLocalRequest(p.In) {
+					p.Out.Header.Set("X-Htool-Tailscale-Local", "1")
+				}
 			}
-			if peer, _, err := net.SplitHostPort(p.In.RemoteAddr); err == nil {
-				p.Out.Header.Set("X-Htool-Peer-IP", peer)
+			if p.In.URL.Path == "/api/v1/network/configure" {
+				if local, ok := p.In.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr); ok {
+					p.Out.Header.Set("X-Htool-Local-IP", local.IP.String())
+				}
+				if peer, _, err := net.SplitHostPort(p.In.RemoteAddr); err == nil {
+					p.Out.Header.Set("X-Htool-Peer-IP", peer)
+				}
 			}
-		}
-		p.Out.Header.Set("X-Htool-Owner", fmt.Sprintf("%x", sha256.Sum256([]byte(sessionToken(p.In)))))
-	},
-	ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) { writeResult(w, unavailable()) },
+			p.Out.Header.Set("X-Htool-Owner", fmt.Sprintf("%x", sha256.Sum256([]byte(sessionToken(p.In)))))
+		},
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) { writeResult(w, unavailable()) },
+	}
 }
 
 func (h webHandler) maintain(w http.ResponseWriter, r *http.Request, host string, policy maintenanceRoute) {
@@ -132,6 +145,10 @@ func (h webHandler) maintain(w http.ResponseWriter, r *http.Request, host string
 		deadline := time.Now().Add(2 * time.Hour)
 		_ = controller.SetReadDeadline(deadline)
 		_ = controller.SetWriteDeadline(deadline)
+	}
+	if r.URL.Path == tailscaleURL || r.URL.Path == tailscaleURL+"/operate" {
+		tailscaleProxy.ServeHTTP(w, r)
+		return
 	}
 	maintenanceProxy.ServeHTTP(w, r)
 }

@@ -161,6 +161,9 @@ EOF
   done > "$rootfs/etc/ssh/sshd_config.d/00-houzzkit-host-keys.conf"
   systemctl --root="$rootfs" enable htool-userdata-identity.service
 fi
+install -D -m 0644 "$project/systemd/htool-tailscaled.timer" "$rootfs/usr/lib/systemd/system/htool-tailscaled.timer"
+install -D -m 0644 "$project/systemd/htool-tailscaled.json" "$rootfs/usr/lib/htool/tailscaled.json"
+systemctl --root="$rootfs" enable htool-tailscale.socket htool-tailscaled.timer
 systemctl --root="$rootfs" enable htool-ssd.timer htool-ssd-watch.timer bluetooth.service avahi-daemon.service htool-account.socket htool-web.socket htool-redirect.socket htool-hardware.socket htool-maintenance.socket htool-maintenance.service htool-mcp.socket htool-firmware-check.socket htool-factory-reset.service htool-restore-recovery.service htoold.service htool-hardware.service houzzkit-ethernet-tuning.service htool-wifi-failover.service
 
 # Keep the startup diagnostics in the journal and on the physical console.

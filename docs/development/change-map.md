@@ -71,6 +71,9 @@ Tailscale 普通节点复审仍以 `223ab0158` 为基准。Go 全量、Tailscale
 
 Tailscale 双栈修订沿用 `223ab0158` 和工作区改动。共用 BSP 仅增加 `CONFIG_IPV6_MULTIPLE_TABLES=y`，双版共用打包在构建后检查真实 `.config`。按两版构建入口展开的配置均通过校验，移除该选项的对照配置触发打包失败。删除过时的连接凭据注释、登录重试的重复写入和停用重试标志的重复赋值。Go 全量、Tailscale 竞态、ARM64 交叉构建和固件契约通过。隔离 ARM64 回归通过了宿主 TCP/UDP、容器式 DNAT、原局域网、真实工作台登录和 SSH，以及共享 ext4 模拟升级与回滚后的原节点双栈重连。Ubuntu 与 Armbian 的最终镜像仍需分别在 F1 上验证实际内核、服务端口和真实 eMMC 试启动、独立确认及强制回滚。
 
+
+Tailscale 登录专项以 `ac1b9ed509dc16cd33ca37528f8c82d1daa849d2` 和本次补丁为基准，覆盖 `htool/internal/daemon/tailscale.go`、`tailscale_test.go`、`maintenance_web.go` 的已认证本地代理、`htool/web/scripts/tailscale.js`、`workspace.html`、隔离 systemd 单元及官方固定版 v1.106.6 状态字段。新增 stdout 容错及状态 AuthURL/Health 回读、仅发起本地会话可见的五分钟授权窗口、连接/批准/停用立即清除、分类脱敏诊断与轮询防竞态。原有 DNS/路由/SSH/出口节点禁用策略、独立 socket、密码复核和节点状态不变；禁止记录原始授权 URL、令牌或未经脱敏的后台输出。Go 全量测试和 Tailscale 竞态测试通过，JavaScript 语法检查通过。真实 F1 的控制服务器连通性、授权及双版镜像仍需线上构建及实机验收。
+
 ### 历史 Tailscale 白名单方案
 
 以下记录对应早期的专用维护端口实验方案。

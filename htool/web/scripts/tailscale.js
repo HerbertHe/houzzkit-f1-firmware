@@ -14,12 +14,21 @@ if (location.pathname === "/maintenance/tailscale") {
   let status;
   let posting = false;
   let poll;
+  let refreshVersion = 0;
   const buttons = ["enable", "login", "disable"];
   const errorText = (data) => data.error || "无法连接远程维护服务";
 
   function render() {
     for (const name of buttons) find(name).disabled = !status?.local || posting || status.busy;
-    if (!status) return;
+    const auth = find("auth");
+    if (!status) {
+      auth.hidden = true;
+      auth.removeAttribute("href");
+      find("addresses").replaceChildren();
+      find("state").textContent = "无法读取状态";
+      find("login-note").hidden = true;
+      return;
+    }
     find("enable").disabled ||= status.enabled || status.canRetryDisable;
     find("login").disabled ||= !status.enabled || status.state === "connected";
     find("disable").disabled = !status.local || posting ||
@@ -27,10 +36,18 @@ if (location.pathname === "/maintenance/tailscale") {
     find("disable").textContent = status.canRetryDisable && !status.busy ? "重试停用" : "停用";
     find("state").textContent = labels[status.state] || "状态未知";
     find("local-note").hidden = status.local;
-    const auth = find("auth");
-    auth.hidden = !status.loginURL;
-    if (status.loginURL) auth.href = status.loginURL;
+    auth.hidden = !status.loginURL || posting;
+    if (status.loginURL && !posting) auth.href = status.loginURL;
     else auth.removeAttribute("href");
+    const note = find("login-note");
+    note.hidden = !status.local || !status.enabled || !["login", "connecting"].includes(status.state);
+    if (!note.hidden) {
+      note.textContent = status.loginURL
+        ? "请打开授权页完成 Tailscale 登录；本页将自动更新连接状态。"
+        : status.busy
+          ? "正在获取授权地址，请在发起登录的本地浏览器等待。"
+          : "尚无可用授权地址。请点击登录或重试，并查看下方连接诊断。";
+    }
     const addresses = find("addresses");
     addresses.replaceChildren();
     for (const ip of status.addresses || []) {
@@ -45,27 +62,34 @@ if (location.pathname === "/maintenance/tailscale") {
 
   async function refresh() {
     clearTimeout(poll);
+    const version = ++refreshVersion;
     try {
       const response = await fetch("/api/v1/tailscale", {cache: "no-store"});
       const data = await response.json();
       if (!response.ok) throw new Error(errorText(data));
-      if (!posting) {
+      if (!posting && version === refreshVersion) {
         status = data;
         render();
-        find("result").textContent = data.notice || "";
+        find("result").textContent = [...new Set([data.notice, data.diagnostic].filter(Boolean))].join(" ");
       }
     } catch (error) {
-      status = undefined;
-      render();
-      find("result").textContent = error.message;
+      if (version === refreshVersion && !posting) {
+        status = undefined;
+        render();
+        find("result").textContent = error.message;
+      }
     } finally {
-      poll = setTimeout(refresh, status?.busy ? 1500 : 6000);
+      if (version === refreshVersion && !posting) {
+        poll = setTimeout(refresh, status?.busy || status?.loginURL ? 1500 : 6000);
+      }
     }
   }
 
   async function operate(action) {
     if (!status?.local || posting || (status.busy && !(action === "disable" && status.canCancelLogin))) return;
     posting = true;
+    ++refreshVersion;
+    clearTimeout(poll);
     render();
     try {
       const password = await authorizeMaintenance(find(action).textContent);
@@ -79,12 +103,17 @@ if (location.pathname === "/maintenance/tailscale") {
         const data = await response.json();
         throw new Error(errorText(data));
       }
+      // A successful submission invalidates the previous operation's authorization URL.
+      status = {...status, loginURL: undefined, busy: true, enabled: action !== "disable" || status.enabled,
+        state: action === "disable" ? "disabling" : "connecting", canCancelLogin: action !== "disable"};
     } catch (error) {
       find("result").textContent = error.message;
       return;
     } finally {
       posting = false;
       render();
+      // Re-arm the status poll even if password verification was cancelled or failed.
+      poll = setTimeout(refresh, 1500);
     }
     await refresh();
   }

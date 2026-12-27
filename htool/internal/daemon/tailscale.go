@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,6 +29,7 @@ const (
 	tailscaleUnit          = "htool-tailscaled.service"
 	tailscaleDaemonPolicy  = "/usr/lib/htool/tailscaled.json"
 	tailscaleFallbackDir   = "/var/lib/htool-tailscale"
+	tailscaleLoginTTL      = 5 * time.Minute
 )
 
 var (
@@ -178,12 +181,15 @@ type tailscaleStatus struct {
 	CanCancelLogin  bool     `json:"canCancelLogin"`
 	Busy            bool     `json:"busy"`
 	Notice          string   `json:"notice,omitempty"`
+	Diagnostic      string   `json:"diagnostic,omitempty"`
 	Local           bool     `json:"local"`
 }
 
 type tailscaleBackend struct {
 	BackendState string
 	TailscaleIPs []string
+	AuthURL      string
+	Health       []string
 }
 
 func applyTailscaleStatus(status *tailscaleStatus, backend tailscaleBackend) {
@@ -205,15 +211,121 @@ func applyTailscaleStatus(status *tailscaleStatus, backend tailscaleBackend) {
 }
 
 type tailscaleController struct {
-	mu       sync.Mutex
-	active   *tailscaleOperation
-	owner    string
-	loginURL string
-	notice   string
+	mu         sync.Mutex
+	active     *tailscaleOperation
+	owner      string
+	loginURL   string
+	loginUntil time.Time
+	generation uint64
+	notice     string
 }
 
 func tailscaleCLI(ctx context.Context, args ...string) *exec.Cmd {
 	return exec.CommandContext(ctx, "/usr/bin/tailscale", append([]string{"--socket=" + tailscaleDaemonSocket}, args...)...)
+}
+
+// Never return raw command output or health text: it may contain authorization
+// URLs, account identities, hostnames, keys or other private network details.
+func tailscaleDiagnostic(raw string) string {
+	text := strings.ToLower(raw)
+	switch {
+	case strings.Contains(text, "/dev/net/tun"), strings.Contains(text, "tun device"), strings.Contains(text, "tun/tap"):
+		return "Tailscale 隧道设备不可用，请检查固件内核与服务状态。"
+	case strings.Contains(text, "unknown flag"), strings.Contains(text, "flag provided but not defined"), strings.Contains(text, "invalid value"), strings.Contains(text, "locked prefs"):
+		return "Tailscale 命令参数或配置不兼容，请检查固件版本。"
+	case strings.Contains(text, "x509"), strings.Contains(text, "certificate"), strings.Contains(text, "tls handshake"):
+		return "Tailscale TLS 连接失败，请检查系统时间、证书和网络。"
+	case strings.Contains(text, "no such host"), strings.Contains(text, "lookup "), strings.Contains(text, "dns"):
+		return "Tailscale DNS 解析异常，请检查设备 DNS 和网络。"
+	case strings.Contains(text, "permission denied"), strings.Contains(text, "operation not permitted"):
+		return "Tailscale 服务权限异常，请检查固件和后台服务。"
+	case strings.Contains(text, "timeout"), strings.Contains(text, "timed out"), strings.Contains(text, "deadline exceeded"):
+		return "Tailscale 连接超时，请检查设备网络并再次尝试。"
+	case strings.Contains(text, "network is unreachable"), strings.Contains(text, "no route to host"), strings.Contains(text, "connection refused"), strings.Contains(text, "connection reset"), strings.Contains(text, "control plane"), strings.Contains(text, "control server"), strings.Contains(text, "controlplane"):
+		return "Tailscale 网络连接异常，请检查设备网络与控制服务器连通性。"
+	}
+	return ""
+}
+
+// Discard bytes above the limit without blocking or interrupting the subprocess.
+type tailscaleBuffer struct {
+	buffer bytes.Buffer
+	limit  int
+}
+
+func (b *tailscaleBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	if remaining := b.limit - b.buffer.Len(); remaining > 0 {
+		if len(p) > remaining {
+			p = p[:remaining]
+		}
+		_, _ = b.buffer.Write(p)
+	}
+	return n, nil
+}
+
+func readTailscaleBackend(ctx context.Context) (tailscaleBackend, string, bool) {
+	cmd := tailscaleCLI(ctx, "status", "--json", "--peers=false")
+	out, stderr := tailscaleBuffer{limit: 256 << 10}, tailscaleBuffer{limit: 16 << 10}
+	cmd.Stdout, cmd.Stderr = &out, &stderr
+	err := cmd.Run()
+	var backend tailscaleBackend
+	// Some daemon states return a nonzero exit code with valid JSON.
+	if json.Unmarshal(out.buffer.Bytes(), &backend) == nil && backend.BackendState != "" {
+		diagnostic := tailscaleDiagnostic(strings.Join(backend.Health, "\n"))
+		if diagnostic == "" && err != nil {
+			diagnostic = tailscaleDiagnostic(stderr.buffer.String())
+		}
+		return backend, diagnostic, true
+	}
+	diagnostic := tailscaleDiagnostic(stderr.buffer.String())
+	if diagnostic == "" && ctx.Err() != nil {
+		diagnostic = tailscaleDiagnostic(ctx.Err().Error())
+	}
+	if diagnostic == "" && err != nil {
+		diagnostic = "无法读取 Tailscale 后台状态，请检查服务是否已启动。"
+	}
+	if diagnostic == "" {
+		diagnostic = "Tailscale 后台返回无效状态。"
+	}
+	return tailscaleBackend{}, diagnostic, false
+}
+
+// A login URL belongs to the local authenticated session which started a
+// recent login. The backend can retain it beyond the CLI invocation, but not
+// beyond the bounded owner window or after disable/connection/approval.
+func (c *tailscaleController) applyLoginStatus(status *tailscaleStatus, backend tailscaleBackend, valid bool, owner string, generation uint64, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// Do not let an older status poll overwrite a newer operation.
+	if generation != c.generation {
+		return
+	}
+	status.Busy, status.Notice = c.active != nil, c.notice
+	status.CanCancelLogin = status.Local && c.active != nil && c.active.login()
+	if !status.Enabled || status.State == "disable_failed" || status.State == "disabling" || (valid && (backend.BackendState == "Running" || backend.BackendState == "NeedsMachineAuth")) {
+		c.loginURL, c.loginUntil = "", time.Time{}
+		if status.State == "connected" {
+			c.notice, status.Notice = "", ""
+		}
+		return
+	}
+	if c.loginUntil.IsZero() || !now.Before(c.loginUntil) {
+		c.loginURL, c.loginUntil = "", time.Time{}
+		return
+	}
+	pending := valid && backend.BackendState == "NeedsLogin"
+	activeLogin := c.active != nil && c.active.login()
+	if pending && validTailscaleLoginURL(backend.AuthURL) {
+		c.loginURL = backend.AuthURL
+	}
+	// Don't present a potentially stale link for a stopped/logged-out daemon.
+	if !pending && !(activeLogin && (!valid || backend.BackendState == "Starting")) {
+		return
+	}
+	if status.Local && owner != "" && owner == c.owner && validTailscaleLoginURL(c.loginURL) {
+		status.LoginURL = c.loginURL
+	}
 }
 
 func (c *tailscaleController) status(r *http.Request) (tailscaleStatus, error) {
@@ -222,28 +334,33 @@ func (c *tailscaleController) status(r *http.Request) (tailscaleStatus, error) {
 		return tailscaleStatus{}, errors.New("无法读取远程维护设置")
 	}
 	local := r.Header.Get("X-Htool-Tailscale-Local") == "1"
+	owner := r.Header.Get("X-Htool-Owner")
 	status := tailscaleStatus{Enabled: cfg.Enabled, State: "disabled", Local: local}
 	c.mu.Lock()
+	generation := c.generation
 	status.Busy, status.Notice = c.active != nil, c.notice
-	status.CanCancelLogin = c.active != nil && c.active.login()
-	if local && r.Header.Get("X-Htool-Owner") == c.owner {
-		status.LoginURL = c.loginURL
-	}
+	status.CanCancelLogin = local && c.active != nil && c.active.login()
 	c.mu.Unlock()
-	if applyTailscaleStopStatus(&status, cfg) {
-		return status, nil
-	}
-	if !cfg.Enabled {
+	if applyTailscaleStopStatus(&status, cfg) || !cfg.Enabled {
+		// An enable operation may be writing the config; avoid clearing its
+		// owner window on a status poll before the durable enable is visible.
+		if !status.Busy {
+			c.applyLoginStatus(&status, tailscaleBackend{}, false, owner, generation, time.Now())
+		}
 		return status, nil
 	}
 	status.State = "connecting"
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
-	raw, _ := tailscaleCLI(ctx, "status", "--json", "--peers=false").Output()
-	var backend tailscaleBackend
-	if json.Unmarshal(raw, &backend) == nil {
+	backend, diagnostic, valid := readTailscaleBackend(ctx)
+	status.Diagnostic = diagnostic
+	if valid {
 		applyTailscaleStatus(&status, backend)
+		if status.Diagnostic == "" && len(backend.Health) != 0 && status.State != "connected" {
+			status.Diagnostic = "Tailscale 后台报告健康异常，请检查设备网络和服务状态。"
+		}
 	}
+	c.applyLoginStatus(&status, backend, valid, owner, generation, time.Now())
 	return status, nil
 }
 
@@ -266,31 +383,82 @@ func tailscaleService(ctx context.Context, action string) error {
 	return nil
 }
 
+// The upstream CLI writes successive JSON objects. It may also emit warning
+// lines; don't abort the login or close its stdout pipe on a warning/malformed
+// object. Only accept a complete validated AuthURL, never arbitrary URLs.
+func readTailscaleLoginOutput(out io.Reader, onURL func(string)) string {
+	scanner := bufio.NewScanner(out)
+	scanner.Buffer(make([]byte, 4096), 256<<10)
+	var object []byte
+	diagnostic := ""
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		if len(object) == 0 && line[0] != '{' {
+			if d := tailscaleDiagnostic(string(line)); d != "" {
+				diagnostic = d
+			}
+			continue
+		}
+		if len(object)+len(line)+1 > 256<<10 {
+			object = nil
+			continue
+		}
+		// A new object after malformed output is a chance to recover.
+		if len(object) > 0 && line[0] == '{' {
+			object = nil
+		}
+		object = append(object, line...)
+		object = append(object, '\n')
+		var event struct{ AuthURL, Error string }
+		if json.Unmarshal(object, &event) == nil {
+			object = nil
+			if validTailscaleLoginURL(event.AuthURL) {
+				onURL(event.AuthURL)
+			}
+			if d := tailscaleDiagnostic(event.Error); d != "" {
+				diagnostic = d
+			}
+		}
+	}
+	// A too-long line stops Scanner. Drain the pipe before waiting, so the
+	// child can't block while writing (the command context remains bounded).
+	_, _ = io.Copy(io.Discard, out)
+	return diagnostic
+}
+
 func (c *tailscaleController) connect(ctx context.Context) error {
 	cmd := tailscaleCLI(ctx, "up", "--json", "--timeout=110s", "--reset",
 		"--netfilter-mode=off", "--accept-dns=false", "--accept-routes=false", "--ssh=false", "--advertise-routes=",
 		"--advertise-exit-node=false", "--exit-node=")
+	stderr := tailscaleBuffer{limit: 16 << 10}
+	cmd.Stderr = &stderr
 	out, err := cmd.StdoutPipe()
 	if err != nil || cmd.Start() != nil {
 		return errors.New("无法启动 Tailscale 登录")
 	}
-	decode := json.NewDecoder(io.LimitReader(out, 256<<10))
-	for {
-		var status struct{ AuthURL string }
-		if err := decode.Decode(&status); err != nil {
-			break
+	diagnostic := readTailscaleLoginOutput(out, func(authURL string) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if ctx.Err() == nil && c.active != nil && c.active.login() {
+			c.loginURL = authURL
 		}
-		if validTailscaleLoginURL(status.AuthURL) {
-			c.mu.Lock()
-			if ctx.Err() == nil {
-				c.loginURL = status.AuthURL
-			}
-			c.mu.Unlock()
-		}
-	}
-	_ = out.Close()
+	})
 	if err := cmd.Wait(); err != nil {
-		return errors.New("Tailscale 尚未连接，可再次尝试登录")
+		if d := tailscaleDiagnostic(stderr.buffer.String()); d != "" {
+			diagnostic = d
+		}
+		if diagnostic == "" && ctx.Err() != nil {
+			diagnostic = tailscaleDiagnostic(ctx.Err().Error())
+		}
+		if diagnostic == "" {
+			diagnostic = "Tailscale 登录未完成，请查看后台状态并再次尝试。"
+		}
+		// Log only a fixed classification, never the untrusted command output.
+		log.Print("tailscale login: ", diagnostic)
+		return errors.New(diagnostic)
 	}
 	return nil
 }
@@ -385,9 +553,18 @@ func (c *tailscaleController) start(input tailscaleChange, owner string, run fun
 		}
 		previous.cancel()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	timeout := 2 * time.Minute
+	if input.Action == "enable" || input.Action == "login" {
+		timeout = 150 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	op := &tailscaleOperation{action: input.Action, cancel: cancel, done: make(chan struct{})}
 	c.active, c.owner, c.loginURL, c.notice = op, owner, "", ""
+	c.generation++
+	c.loginUntil = time.Time{}
+	if op.login() {
+		c.loginUntil = time.Now().Add(tailscaleLoginTTL)
+	}
 	go func() {
 		defer close(op.done)
 		defer cancel()
@@ -406,9 +583,12 @@ func (c *tailscaleController) start(input tailscaleChange, owner string, run fun
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if c.active == op {
-			c.active, c.loginURL = nil, ""
+			c.active = nil
 			if err != nil {
 				c.notice = err.Error()
+			}
+			if !op.login() || err == nil {
+				c.loginURL, c.loginUntil = "", time.Time{}
 			}
 		}
 		log.Printf("tailscale: action=%s actor=%.12s success=%t", input.Action, owner, err == nil)

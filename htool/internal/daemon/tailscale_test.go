@@ -227,3 +227,132 @@ func TestTailscaleFailedDisablePersistsAndCanRetry(t *testing.T) {
 		t.Fatalf("retry did not converge to disabled: %+v", cfg)
 	}
 }
+
+func TestTailscaleLoginOutputWarningsAndSuccessiveJSON(t *testing.T) {
+	input := strings.NewReader(`Warning: informational message
+{"BackendState":"NeedsLogin","AuthURL":"https://evil.example/a/secret"}
+{bad json
+{
+ "AuthURL": "https://login.tailscale.com/a/example",
+ "BackendState": "NeedsLogin"
+}
+{"BackendState":"Running"}
+{"Error":"x509: certificate invalid (private <secret>)"}
+`)
+	var urls []string
+	diagnostic := readTailscaleLoginOutput(input, func(value string) { urls = append(urls, value) })
+	if len(urls) != 1 || urls[0] != "https://login.tailscale.com/a/example" {
+		t.Fatalf("did not recover valid authorization URL: %d URLs", len(urls))
+	}
+	if !strings.Contains(diagnostic, "TLS") || strings.Contains(diagnostic, "secret") {
+		t.Fatalf("diagnostic was not safely classified")
+	}
+}
+
+func TestTailscaleBoundedDiagnostics(t *testing.T) {
+	b := tailscaleBuffer{limit: 5}
+	if n, err := b.Write([]byte("abcdefgh")); n != 8 || err != nil {
+		t.Fatalf("writer interrupted child: %d %v", n, err)
+	}
+	if n, err := b.Write([]byte("ijkl")); n != 4 || err != nil || b.buffer.String() != "abcde" {
+		t.Fatal("output not bounded")
+	}
+	for _, raw := range []string{
+		"lookup example.invalid: no such host (tskey-auth-secret)",
+		"x509: certificate expired https://login.tailscale.com/a/secret",
+		"timeout waiting for control server: tskey-auth-secret",
+		"permission denied: tskey-auth-secret",
+		"private data not classifiable",
+	} {
+		d := tailscaleDiagnostic(raw)
+		if strings.Contains(d, "secret") || strings.Contains(d, "example.invalid") || strings.Contains(d, "https://") {
+			t.Fatal("diagnostic leaked private content")
+		}
+		if raw != "private data not classifiable" && d == "" {
+			t.Fatalf("missing known diagnostic")
+		}
+	}
+}
+
+func TestTailscaleLoginURLFromStatusOwnerExpiryAndCompletion(t *testing.T) {
+	now := time.Now()
+	const url = "https://login.tailscale.com/a/example"
+	c := tailscaleController{owner: "origin", loginUntil: now.Add(tailscaleLoginTTL), generation: 4, notice: "login timeout"}
+	backend := tailscaleBackend{BackendState: "NeedsLogin", AuthURL: url}
+	get := func(local bool, owner string, gen uint64, when time.Time, backend tailscaleBackend) *tailscaleStatus {
+		s := &tailscaleStatus{Local: local, Enabled: true, State: "connecting"}
+		applyTailscaleStatus(s, backend)
+		c.applyLoginStatus(s, backend, true, owner, gen, when)
+		return s
+	}
+	if got := get(false, "origin", 4, now, backend); got.LoginURL != "" {
+		t.Fatal("remote session received authorization URL")
+	}
+	if got := get(true, "other", 4, now, backend); got.LoginURL != "" {
+		t.Fatal("another local session received authorization URL")
+	}
+	if got := get(true, "origin", 3, now, backend); got.LoginURL != "" {
+		t.Fatal("outdated poll returned URL")
+	}
+	if got := get(true, "origin", 4, now, backend); got.LoginURL != url || got.Busy {
+		t.Fatal("status fallback failed after CLI exit")
+	}
+	backend.AuthURL = ""
+	if got := get(true, "origin", 4, now, backend); got.LoginURL != url {
+		t.Fatal("pending URL lost before expiry")
+	}
+	if got := get(true, "origin", 4, now.Add(tailscaleLoginTTL), backend); got.LoginURL != "" || c.loginURL != "" {
+		t.Fatal("expired URL retained")
+	}
+	c.loginUntil = now.Add(tailscaleLoginTTL)
+	c.loginURL = url
+	for _, state := range []string{"Stopped", "NoState"} {
+		if got := get(true, "origin", 4, now, tailscaleBackend{BackendState: state}); got.LoginURL != "" {
+			t.Fatal("stale URL shown for unavailable backend")
+		}
+	}
+	got := get(true, "origin", 4, now, tailscaleBackend{BackendState: "Running", TailscaleIPs: []string{"100.64.1.2"}})
+	if got.LoginURL != "" || got.Notice != "" || c.loginURL != "" || !c.loginUntil.IsZero() {
+		t.Fatal("connected state retained authorization or stale error")
+	}
+	c.loginUntil = now.Add(tailscaleLoginTTL)
+	c.loginURL = url
+	got = get(true, "origin", 4, now, tailscaleBackend{BackendState: "NeedsMachineAuth", AuthURL: url})
+	if got.LoginURL != "" || c.loginURL != "" || got.State != "approval" {
+		t.Fatal("approval state retained login URL")
+	}
+}
+
+func TestTailscaleLoginFailureKeepsOwnerWindowButDisableClears(t *testing.T) {
+	var c tailscaleController
+	run := func(ctx context.Context, input tailscaleChange) error {
+		if input.Action == "login" {
+			c.mu.Lock()
+			c.loginURL = "https://login.tailscale.com/a/fixture"
+			c.mu.Unlock()
+			return errors.New("safe test failure")
+		}
+		return nil
+	}
+	first, err := c.start(tailscaleChange{Action: "login"}, "origin", run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-first.done
+	c.mu.Lock()
+	if c.active != nil || c.loginURL == "" || c.loginUntil.IsZero() || c.notice == "" {
+		c.mu.Unlock()
+		t.Fatal("failed command lost pending owner window")
+	}
+	c.mu.Unlock()
+	stop, err := c.start(tailscaleChange{Action: "disable"}, "other", run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-stop.done
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.loginURL != "" || !c.loginUntil.IsZero() || c.notice != "" {
+		t.Fatal("disable left authorization state")
+	}
+}
